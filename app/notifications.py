@@ -17,9 +17,14 @@ EVENTS = (
     "pair_overdue",
     "restore_test_ok",
     "restore_test_error",
+    "restore_test_warning",
     "anomaly_blocked",
     "recovery_ready",
     "recovery_error",
+    "bitrot_detected",
+    "boot_drill_ok",
+    "boot_drill_error",
+    "lockdown",
 )
 
 

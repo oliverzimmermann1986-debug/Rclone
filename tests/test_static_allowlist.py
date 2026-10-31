@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 
 import pytest
@@ -5,7 +6,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import main
-from app.static_assets import AllowlistedStaticFiles
+from app.static_assets import (
+    WEB_CACHE_ASSETS,
+    AllowlistedStaticFiles,
+    web_asset_cache_revision,
+)
 
 
 def _mounted_static_app() -> AllowlistedStaticFiles:
@@ -23,8 +28,17 @@ def test_production_static_mount_has_an_explicit_complete_allowlist():
     assert main.STATIC_ASSET_ALLOWLIST == {
         "alpine.min.js",
         "app.js",
+        "app-core.js",
+        "app-dashboard.js",
+        "app-pairs.js",
+        "app-jobs.js",
+        "app-system.js",
+        "app-recovery.js",
+        "app-settings.js",
         "ui-helpers.js",
         "style.css",
+        "workspace.js",
+        "workspace.css",
         "manifest.json",
         "sw.js",
         "app-icon-192.png",
@@ -35,6 +49,34 @@ def test_production_static_mount_has_an_explicit_complete_allowlist():
     assert all((main.STATIC_DIR / name).is_file() for name in mounted.allowed_files)
     assert "index.html" not in mounted.allowed_files
     assert "login.html" not in mounted.allowed_files
+
+
+def test_static_cache_keeps_versioned_assets_and_revalidates_module_imports(
+    tmp_path: Path, monkeypatch
+):
+    import yaml
+
+    from app import config_store
+    from app.config_store import Config
+
+    config = tmp_path / "config.yaml"
+    config.write_text(
+        yaml.safe_dump({"web": {"allowed_hosts": ["testserver"]}}), encoding="utf-8"
+    )
+    monkeypatch.setattr(config_store, "_config", Config(config))
+    client = TestClient(main.app)
+
+    versioned = client.get("/static/app.js?v=2.4.0-abc")
+    assert versioned.status_code == 200
+    assert versioned.headers["cache-control"] == "public, max-age=86400"
+    # Per import geladene Module tragen kein ?v= und müssen nach Updates revalidiert werden.
+    module = client.get("/static/app-core.js")
+    assert module.status_code == 200
+    assert module.headers["cache-control"] == "no-cache"
+    revalidated = client.get(
+        "/static/app-core.js", headers={"If-None-Match": module.headers["etag"]}
+    )
+    assert revalidated.status_code == 304
 
 
 @pytest.fixture
@@ -119,3 +161,18 @@ def test_allowlist_rejects_hidden_or_nested_configuration(tmp_path: Path):
             directory=tmp_path,
             allowed_files={"app.js", "nested/extra.js", ".secret"},
         )
+
+
+@pytest.mark.parametrize("changed_asset", ["workspace.js", "workspace.css", "app.js"])
+def test_asset_revision_changes_for_same_timestamp_and_size_web_patch(
+    tmp_path: Path, changed_asset: str
+):
+    for name in WEB_CACHE_ASSETS:
+        (tmp_path / name).write_bytes(b"before")
+    before = web_asset_cache_revision(tmp_path, "2.4.0")
+    assert web_asset_cache_revision(tmp_path, "2.4.0") == before
+    path = tmp_path / changed_asset
+    old_stat = path.stat()
+    path.write_bytes(b"after!")
+    os.utime(path, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+    assert web_asset_cache_revision(tmp_path, "2.4.0") != before

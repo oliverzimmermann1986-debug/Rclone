@@ -11,8 +11,15 @@ from typing import Any, Iterable
 
 from . import runtime_state
 
-BACKUP_KINDS = ("backup", "check", "quicksync", "restoretest", "recovery")
-PBS_KINDS = ("pbs",)
+BACKUP_KINDS = (
+    "backup",
+    "check",
+    "quicksync",
+    "restoretest",
+    "recovery",
+    "bitrotscrub",
+)
+PBS_KINDS = ("pbs", "bootdrill")
 
 
 def reconcile_locked_scope(
@@ -38,6 +45,9 @@ def reconcile_locked_scope(
             runtime_state.recover_stale_run_details(reason=reason, force=True)
             is not None
         )
+    recover_terminal = getattr(db, "job_terminal_recover_pending", None)
+    if recover_terminal is not None:
+        recover_terminal()
     recovered_jobs = db.jobs_mark_all_running_stale(
         kinds=tuple(kinds),
         reason=reason,
