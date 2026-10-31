@@ -23,6 +23,8 @@ export const pairsMethods = {
     if (pair.require_mountpoint === undefined) pair.require_mountpoint = false;
     pair.mountpoint ||= '';
     pair.sentinel_file ||= '';
+    if (pair.sqlite_backup === undefined) pair.sqlite_backup = false;
+    pair.canary_file ||= '';
     pair.backup_dir ||= '';
     pair.backup_dir1 ||= '';
     pair.backup_dir2 ||= '';

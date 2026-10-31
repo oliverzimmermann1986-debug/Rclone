@@ -6,6 +6,8 @@ export const lifecycleDefaults = { enabled: false, keep_daily: 7, keep_weekly: 4
 export const scrubDefaults = { enabled: false, schedule: '0 4 * * *', sample_percent: 2, max_files: 200, max_total_mb: 256, max_scan_files: 20000, rotation_days: 30 };
 export const gcThrottleDefaults = { enabled: true, poll_seconds: 60 };
 export const bootDrillDefaults = { enabled: false, schedule: 'manual', group: '', archive: '', memory_mb: 1024, timeout_seconds: 60, scratch_dir: '' };
+export const ransomwareDefaults = { enabled: true, max_suspect_files: 1, auto_lockdown: false };
+export const transferBudgetDefaults = { enabled: false, monthly_egress_gb: 0, monthly_upload_gb: 0, warn_percent: 80, throttle_optional_jobs: true };
 
 export const settingsMethods = {
   async loadConfig(silent = false) {
@@ -82,6 +84,8 @@ export const settingsMethods = {
     result.pbs.boot_drill = { ...bootDrillDefaults, ...result.pbs.boot_drill };
     result.backup.versions_lifecycle = { ...lifecycleDefaults, ...result.backup.versions_lifecycle };
     result.backup.bitrot_scrub = { ...scrubDefaults, ...result.backup.bitrot_scrub };
+    result.backup.ransomware_guard = { ...ransomwareDefaults, ...result.backup.ransomware_guard };
+    result.backup.transfer_budget = { ...transferBudgetDefaults, ...result.backup.transfer_budget };
     result.pbs.targets ||= [];
     for (const target of result.pbs.targets) {
       target.pathsText = (target.paths || []).join('\n');

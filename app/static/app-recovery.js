@@ -50,7 +50,13 @@ export const recoveryMethods = {
     this.recovery.path = path;
     this.recovery.loading = true;
     const params = new URLSearchParams({ identity: this.recovery.pair, path });
-    const endpoint = this.recovery.pointId === 'current' ? `/api/recovery/browse?${params}` : `/api/recovery/points/${encodeURIComponent(this.recovery.pointId)}/browse?${params}`;
+    let endpoint;
+    if (this.recovery.timeTravel && this.recovery.pointId !== 'current' && !this.recovery.pointId.startsWith('full-')) {
+      params.set('point_id', this.recovery.pointId);
+      endpoint = `/api/recovery/timetravel/browse?${params}`;
+    } else {
+      endpoint = this.recovery.pointId === 'current' ? `/api/recovery/browse?${params}` : `/api/recovery/points/${encodeURIComponent(this.recovery.pointId)}/browse?${params}`;
+    }
     const result = await this.api('GET', endpoint, undefined, { silent: true, captureError: true, requestKey: 'recovery-browse', timeoutMs: 70000 });
     if (this.isStale(result)) return;
     if (result?.__error) this.recovery.error = typeof result.detail === 'string' ? result.detail : (result.detail?.message || 'Dateiliste konnte nicht geladen werden.');
@@ -106,6 +112,19 @@ export const recoveryMethods = {
     if (!password) return;
     const result = await this.api('DELETE', `/api/recovery/staging/${encodeURIComponent(item.id)}`, { current_password: password });
     if (result?.ok) await this.loadRecovery();
+  },
+
+  async openTimeTravelDiff(item) {
+    if (!item?.path || !this.recovery.pair) return;
+    const fromPoint = item.source_point || this.recovery.pointId || 'current';
+    this.diffDialog = { show: true, loading: true, data: null, error: '', path: item.path };
+    this.openDialog('diffDialog');
+    const params = new URLSearchParams({ identity: this.recovery.pair, path: item.path, from_point: fromPoint, to_point: 'current' });
+    const result = await this.api('GET', `/api/recovery/timetravel/diff?${params}`, undefined, { silent: true, captureError: true, requestKey: 'staging-diff' });
+    if (this.isStale(result) || !this.diffDialog.show) return;
+    this.diffDialog.loading = false;
+    if (!result || result.__error) { this.diffDialog.error = result ? this.errorText(result) : ''; return; }
+    this.diffDialog.data = result;
   },
 
   async openStagingDiff(item) {

@@ -233,7 +233,7 @@ export const coreMethods = {
     } else if (page === 'runs') {
       this.loadJobs(true);
     } else if (page === 'doctor') {
-      this.loadOverview(true); if (!configAlreadyLoaded) this.loadConfig(); this.loadDoctor(); this.loadLogs(); this.loadDatabaseStatus(); this.loadSnapshots(); this.loadAudit(); this.loadCopies(); this.loadSchedulerState(true); this.loadPushStatus(true); this.loadVpn(); this.loadBitrot();
+      this.loadOverview(true); if (!configAlreadyLoaded) this.loadConfig(); this.loadDoctor(); this.loadLogs(); this.loadDatabaseStatus(); this.loadSnapshots(); this.loadAudit(); this.loadCopies(); this.loadSchedulerState(true); this.loadPushStatus(true); this.loadVpn(); this.loadBitrot(); this.loadCloudQuota(); this.loadRansomwareStatus();
     } else if (page === 'recovery') {
       if (!configAlreadyLoaded) await this.loadConfig();
       this.loadRecovery();

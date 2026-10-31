@@ -511,6 +511,10 @@
                         <label class="field"><span>Sentinel-Datei relativ zum lokalen Pfad</span><input class="mono" x-model="pair.sentinel_file" placeholder=".rclone-sync-ready"></label>
                       </div>
                       <label class="check-row"><input type="checkbox" x-model="pair.require_mountpoint"><span><strong>Echten Mountpoint erzwingen</strong><small>Schützt davor, versehentlich in ein leeres lokales Verzeichnis zu synchronisieren.</small></span></label>
+                      <label class="check-row" x-show="pair.direction!=='pull'"><input type="checkbox" x-model="pair.sqlite_backup"><span><strong>Konsistentes SQLite-Online-Backup (.sicherpfad-sqlite)</strong><small>Erzeugt vor push/bisync atomare Online-Kopien lokaler .sqlite/.db-Dateien, ohne laufende Dienste zu stoppen.</small></span></label>
+                      <div class="form-grid two" x-show="pair.direction!=='pull'">
+                        <label class="field"><span>Ransomware-Canary-Datei (relativ zur Quelle)</span><div class="input-action"><input class="mono" x-model="pair.canary_file" placeholder=".sicherpfad-canary.txt"><button type="button" @click.prevent="initPairCanary(pair.name, pair.canary_file)" :disabled="!pair.name || configDirty">Canary anlegen</button></div><small>Wird vor jedem produktiven Sync per SHA-256 geprüft.</small></label>
+                      </div>
 
                       <div class="inline-error" x-show="backupDirMissing(pair)" role="status">
                         <span>Ohne Versionsablage sind überschriebene und gelöschte Dateien sofort weg — auch bei einer Verschlüsselung an der Quelle, die der Löschschutz nicht erkennt.</span>
@@ -881,6 +885,42 @@
           </article>
 
           <article class="panel">
+            <div class="panel-head"><div><h3 id="quota-heading">Cloud-Kontingent &amp; Egress-Wächter</h3><p>Speicherbelegung via <code>rclone about</code>, 30-Tage-Wachstumsprognose und monatliches Upload-/Egress-Budget.</p></div><div class="heading-actions"><button class="button secondary" @click="loadCloudQuota(true)" :disabled="cloudQuota.loading" x-text="cloudQuota.loading ? 'Lädt…' : 'Aktualisieren'"></button></div></div>
+            <div class="metric-grid small-metrics" x-show="cloudQuota.data?.budget">
+              <article class="metric-card"><div class="metric-head"><span>Egress (Monat)</span></div><strong class="metric-value text" :class="cloudQuota.data?.budget?.egress_exceeded && 'error'" x-text="formatBytes(cloudQuota.data?.budget?.egress_bytes || 0)"></strong><span class="metric-sub" x-text="cloudQuota.data?.budget?.egress_limit_bytes ? ('Limit: ' + formatBytes(cloudQuota.data.budget.egress_limit_bytes)) : 'Kein Limit gesetzt'"></span></article>
+              <article class="metric-card"><div class="metric-head"><span>Upload (Monat)</span></div><strong class="metric-value text" :class="cloudQuota.data?.budget?.upload_exceeded && 'error'" x-text="formatBytes(cloudQuota.data?.budget?.upload_bytes || 0)"></strong><span class="metric-sub" x-text="cloudQuota.data?.budget?.upload_limit_bytes ? ('Limit: ' + formatBytes(cloudQuota.data.budget.upload_limit_bytes)) : 'Kein Limit gesetzt'"></span></article>
+              <article class="metric-card"><div class="metric-head"><span>Optionale Egress-Jobs</span></div><strong class="metric-value text" :class="cloudQuota.data?.budget?.throttle_optional_active && 'warn'" x-text="cloudQuota.data?.budget?.throttle_optional_active ? 'Gedrosselt' : 'Frei'"></strong><span class="metric-sub">Bitrot-Scrub-Schutz</span></article>
+            </div>
+            <div class="table-scroll responsive-table-wrap" x-show="(cloudQuota.data?.remotes || []).length" tabindex="0" aria-label="Cloud-Kontingente">
+              <table class="table responsive-table">
+                <thead><tr><th>Remote</th><th>Belegt</th><th>Frei</th><th>Auslastung</th><th>Prognose (Tage bis voll)</th></tr></thead>
+                <tbody><template x-for="rem in (cloudQuota.data?.remotes || [])" :key="rem.remote"><tr>
+                  <td data-label="Remote"><strong class="mono" x-text="rem.remote"></strong></td>
+                  <td data-label="Belegt" x-text="rem.used_bytes != null ? formatBytes(rem.used_bytes) : '—'"></td>
+                  <td data-label="Frei" x-text="rem.free_bytes != null ? formatBytes(rem.free_bytes) : '—'"></td>
+                  <td data-label="Auslastung" x-text="rem.percent_used != null ? rem.percent_used + ' %' : '—'"></td>
+                  <td data-label="Prognose" x-text="rem.days_until_full != null ? ('ca. ' + rem.days_until_full + ' Tage') : (rem.error || 'Stabil / unbegrenzt')"></td>
+                </tr></template></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel stack" aria-labelledby="ransomware-heading">
+            <div class="panel-head"><div><h3 id="ransomware-heading">Ransomware-Früherkennung &amp; Canary-Status</h3><p>Überwacht Honeypot-Dateien (SHA-256) und bekannte Ransomware-Dateiendungen vor jedem produktiven Sync.</p></div><div class="heading-actions"><button class="button secondary" @click="loadRansomwareStatus()" :disabled="ransomwareStatus.loading" x-text="ransomwareStatus.loading ? 'Prüft…' : 'Aktualisieren'"></button></div></div>
+            <div class="table-scroll responsive-table-wrap" x-show="(ransomwareStatus.data?.pairs || []).length" tabindex="0" aria-label="Canary-Status je Datenweg">
+              <table class="table responsive-table">
+                <thead><tr><th>Datenweg</th><th>Canary-Status</th><th>Datei</th><th>Aktion</th></tr></thead>
+                <tbody><template x-for="rp in (ransomwareStatus.data?.pairs || [])" :key="rp.name"><tr>
+                  <td data-label="Datenweg"><strong x-text="rp.name"></strong></td>
+                  <td data-label="Canary-Status"><span class="badge compact" :class="!rp.canary?.configured ? 'neutral' : (rp.canary?.ok ? 'ok' : 'error')" x-text="!rp.canary?.configured ? 'Nicht eingerichtet' : (rp.canary?.ok ? 'Unversehrt' : ('Alarm: ' + (rp.canary?.reason || 'verändert')))"></span></td>
+                  <td data-label="Datei" class="mono" x-text="rp.canary?.canary_file || '—'"></td>
+                  <td data-label="Aktion"><button class="button secondary small" @click="initPairCanary(rp.name)" x-text="rp.canary?.configured ? 'Neu initialisieren' : 'Canary anlegen'"></button></td>
+                </tr></template></tbody>
+              </table>
+            </div>
+          </article>
+
+          <article class="panel">
             <div class="panel-head"><div><span class="section-kicker">Wartung</span><h3>Logs und Datenbank</h3></div><button class="button secondary" @click="loadDatabaseStatus(); loadLogs()">Aktualisieren</button></div>
             <div class="maintenance-grid">
               <div class="maintenance-card"><strong>Datenbank</strong><dl><div><dt>Jobs</dt><dd x-text="maintenance.database?.stats?.jobs || 0"></dd></div><div><dt>Pair-Läufe</dt><dd x-text="maintenance.database?.stats?.pair_runs || 0"></dd></div><div><dt>Größe</dt><dd x-text="formatBytes(maintenance.database?.stats?.bytes)"></dd></div><div><dt>Integrität</dt><dd x-text="maintenance.database?.integrity?.ok ? 'OK' : 'Prüfen'"></dd></div></dl><button class="button danger ghost" @click="pruneDatabase()">Datenbank aufräumen</button></div>
@@ -929,7 +969,7 @@
               <label class="field"><span>Wiederherstellungspunkt</span><select x-model="recovery.pointId" @change="recovery.path='';recovery.selectedPaths=[];recovery.diff=null;loadRecoveryBrowse('')"><option value="">Bitte auswählen</option><template x-for="point in recovery.points" :key="point.id"><option :value="point.id" x-text="point.label || point.id"></option></template></select><small x-text="recovery.points.find(p => p.id === recovery.pointId)?.warning || ''"></small></label>
               <div class="field action-field"><span>Aktionen</span><div class="button-row"><button class="button secondary" @click="loadRecoveryDiff()" :disabled="!recovery.pointId || recovery.pointId==='current'">Vergleichen</button><button class="button secondary" @click="startFullStagedRestore(recovery.pointId)" :disabled="!recovery.pointId || !recovery.pointId.startsWith('full-') || startBlocked()">Vollständig ins Staging</button></div></div>
             </div>
-            <div class="recovery-browser-head"><nav class="picker-breadcrumbs" aria-label="Recovery-Pfad"><template x-for="(crumb, crumbIndex) in recoveryBreadcrumbs()" :key="crumb.path"><span class="picker-crumb"><button type="button" @click="loadRecoveryBrowse(crumb.path)" :disabled="recovery.loading || crumb.path===recovery.path" x-text="crumb.label"></button><span x-show="crumbIndex < recoveryBreadcrumbs().length - 1" aria-hidden="true">/</span></span></template></nav><label class="field recovery-size-limit"><span>Limit dieser Anfrage (MiB)</span><input type="number" min="1" max="51200" x-model.number="recovery.maxTotalMb"></label></div>
+            <div class="recovery-browser-head"><nav class="picker-breadcrumbs" aria-label="Recovery-Pfad"><template x-for="(crumb, crumbIndex) in recoveryBreadcrumbs()" :key="crumb.path"><span class="picker-crumb"><button type="button" @click="loadRecoveryBrowse(crumb.path)" :disabled="recovery.loading || crumb.path===recovery.path" x-text="crumb.label"></button><span x-show="crumbIndex < recoveryBreadcrumbs().length - 1" aria-hidden="true">/</span></span></template></nav><label class="check-row" x-show="recovery.pointId && recovery.pointId!=='current' && !recovery.pointId.startsWith('full-')"><input type="checkbox" x-model="recovery.timeTravel" @change="loadRecoveryBrowse(recovery.path)"><span><strong>Virtueller Zeitreise-Baum</strong><small>Versionsordner mit Live-Bestand zusammenführen</small></span></label><label class="field recovery-size-limit"><span>Limit dieser Anfrage (MiB)</span><input type="number" min="1" max="51200" x-model.number="recovery.maxTotalMb"></label></div>
             <div class="recovery-file-list" :aria-busy="recovery.loading"><div class="loading-state" x-show="recovery.loading" role="status">Bestand wird geladen…</div><template x-for="item in recovery.items" :key="item.path"><div class="recovery-file-row"><template x-if="item.is_dir"><button type="button" class="picker-open" @click="loadRecoveryBrowse(item.path)"><span class="folder-icon" aria-hidden="true">□</span><span><strong x-text="item.name"></strong><small>Ordner öffnen</small></span></button></template><template x-if="!item.is_dir"><label class="check-row"><input type="checkbox" :checked="recovery.selectedPaths.includes(item.path)" :disabled="recovery.selectedPaths.length>=100 && !recovery.selectedPaths.includes(item.path)" @change="toggleRecoveryPath(item.path, $event.target.checked)"><span><strong class="mono" x-text="item.name"></strong><small x-text="item.size === null || item.size === undefined ? 'Größe unbekannt' : formatBytes(item.size)"></small></span></label></template></div></template><div class="empty-state compact" x-show="!recovery.loading && !recovery.error && !recovery.items.length"><strong>Keine Einträge an diesem Ort</strong></div></div>
             <div class="recovery-browser-footer"><span x-text="recovery.selectedPaths.length + ' Einträge ausgewählt · höchstens 100'"></span><button class="button primary" @click="startSelectiveRestore()" :disabled="!recovery.selectedPaths.length || startBlocked()">Auswahl ins Staging wiederherstellen</button></div>
           </article>
@@ -1095,6 +1135,15 @@
                         <label class="field"><span>Höchstens Download je Lauf</span><div class="number-with-unit"><input type="number" min="1" max="10240" x-model.number="config.backup.bitrot_scrub.max_total_mb"><span>MB</span></div><small>Begrenzt Datenmenge und Kosten.</small></label>
                         <label class="field"><span>Höchstens gelistete Dateien</span><input type="number" min="100" max="1000000" x-model.number="config.backup.bitrot_scrub.max_scan_files"><small>Obergrenze der Dateiliste, aus der die Stichprobe gezogen wird.</small></label>
                       </div>
+                      <div class="settings-section-head"><div><h3>Cloud-Transfer- &amp; Egress-Budget</h3><p>Überwacht das monatliche Upload- und Egress-Volumen und drosselt bei Überschreitung auf Wunsch optionale Egress-Prüfläufe (Bitrot-Scrub).</p></div></div>
+                      <label class="check-row feature-check"><input type="checkbox" x-model="config.backup.transfer_budget.enabled"><span><strong>Monatliches Transfer-Budget überwachen</strong><small>Auswertung unter System → Cloud-Kontingent &amp; Egress-Wächter.</small></span></label>
+                      <div class="form-grid three">
+                        <label class="field"><span>Monatliches Egress-Limit</span><div class="number-with-unit"><input type="number" min="0" max="1000000" x-model.number="config.backup.transfer_budget.monthly_egress_gb"><span>GiB</span></div><small>0 = unbegrenzt.</small></label>
+                        <label class="field"><span>Monatliches Upload-Limit</span><div class="number-with-unit"><input type="number" min="0" max="1000000" x-model.number="config.backup.transfer_budget.monthly_upload_gb"><span>GiB</span></div><small>0 = unbegrenzt.</small></label>
+                        <label class="field"><span>Warnschwelle</span><div class="number-with-unit"><input type="number" min="10" max="100" x-model.number="config.backup.transfer_budget.warn_percent"><span>%</span></div></label>
+                      </div>
+                      <label class="check-row"><input type="checkbox" x-model="config.backup.transfer_budget.throttle_optional_jobs"><span><strong>Optionale Egress-Jobs bei Überschreitung pausieren</strong><small>Setzt automatische Bitrot-Scrubs bis zum Monatswechsel aus, sobald das Egress-Limit erreicht ist.</small></span></label>
+                      </div>
                     </section>
                   </div>
 
@@ -1126,6 +1175,8 @@
                 <div class="settings-list">
                   <label class="check-row"><input type="checkbox" x-model="config.backup.require_delete_confirmation"><span><strong>Löschfreigabe pro Pair erzwingen</strong><small>Produktive Sync-/Bi-Sync-Läufe müssen je Pair bewusst freigegeben werden.</small></span></label>
                   <label class="check-row"><input type="checkbox" x-model="config.backup.require_max_delete_for_sync"><span><strong>Begrenztes max_delete erzwingen</strong><small>Verhindert produktive Mirror-Läufe ohne feste Löschobergrenze.</small></span></label>
+                  <label class="check-row"><input type="checkbox" x-model="config.backup.ransomware_guard.enabled"><span><strong>Ransomware-Dateiendungs- &amp; Canary-Wächter aktivieren</strong><small>Blockiert produktive Läufe, sobald verdächtige Ransomware-Endungen (.locked, .encrypted, .akira …) oder manipulierte Canary-Dateien erkannt werden.</small></span></label>
+                  <label class="check-row warning"><input type="checkbox" x-model="config.backup.ransomware_guard.auto_lockdown"><span><strong>Automatischer Notfall-Lockdown bei Ransomware-Befund</strong><small>Löst bei erkanntem Canary-Angriff oder verdächtigen Dateiendungen sofort den systemweiten Lockdown aus.</small></span></label>
                   <label class="check-row warning"><input type="checkbox" x-model="config.backup.allow_unsafe_rclone_args"><span><strong>Unsichere freie rclone-Flags erlauben</strong><small>Expertenmodus. Interne Schutzparameter könnten überschrieben werden.</small></span></label>
                   <label class="field"><span>Secure-Cookie</span><select x-model="config.web.secure_cookie"><option :value="false">Aus · direktes HTTP</option><option value="auto">Automatisch · HTTP/HTTPS</option><option :value="true">Erzwingen · ausschließlich HTTPS</option></select><small>Standard: automatisch. Hinter TLS-Proxys „Erzwingen“ wählen oder die HTTPS-Erkennung für die vertrauenswürdigen Proxy-Hops konfigurieren.</small></label>
                 </div>

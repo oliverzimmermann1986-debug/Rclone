@@ -52,6 +52,41 @@ export const systemMethods = {
       : { tone: 'warn', label: `Veraltet · vor ${this.formatDur(age)}` };
   },
 
+  async loadCloudQuota(refresh = false) {
+    this.cloudQuota.loading = true;
+    const result = await this.api('GET', `/api/storage/quota${refresh ? '?refresh=true' : ''}`, undefined, { silent: !refresh, requestKey: 'cloud-quota', timeoutMs: 45000 });
+    if (this.isStale(result)) return;
+    this.cloudQuota.error = !result;
+    if (result) this.cloudQuota.data = result;
+    this.cloudQuota.loading = false;
+  },
+
+  async loadRansomwareStatus() {
+    this.ransomwareStatus.loading = true;
+    const result = await this.api('GET', '/api/security/ransomware-status', undefined, { silent: true, requestKey: 'ransomware-status' });
+    if (this.isStale(result)) return;
+    this.ransomwareStatus.error = !result;
+    if (result) this.ransomwareStatus.data = result;
+    this.ransomwareStatus.loading = false;
+  },
+
+  async initPairCanary(pairName, filename = '') {
+    if (!pairName) return;
+    const body = filename ? { filename } : {};
+    let result = await this.api('POST', `/api/security/canary/${encodeURIComponent(pairName)}/init`, body, { silent: true, captureError: true });
+    if (result?.__error && result.status === 403) {
+      const password = await this.requestCurrentPassword('Aktuelles Passwort zum Überschreiben der bestehenden Canary-Datei eingeben.');
+      if (!password) return;
+      result = await this.api('POST', `/api/security/canary/${encodeURIComponent(pairName)}/init`, { ...body, current_password: password });
+    }
+    if (result?.ok) {
+      this.showToast(`Canary-Datei für ${pairName} angelegt (${result.canary_file})`);
+      await this.loadRansomwareStatus();
+    } else if (result?.__error) {
+      this.showToast(this.errorText(result), 'err');
+    }
+  },
+
   async loadBitrot() {
     this.bitrot.loading = true;
     const result = await this.api('GET', '/api/jobs/bitrot-scrub/status', undefined, { silent: true, requestKey: 'bitrot-status' });

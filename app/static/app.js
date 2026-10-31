@@ -8,6 +8,7 @@ import { systemMethods } from './app-system.js';
 import { recoveryMethods } from './app-recovery.js';
 import {
   settingsMethods, lifecycleDefaults, scrubDefaults, gcThrottleDefaults, bootDrillDefaults,
+  ransomwareDefaults, transferBudgetDefaults,
 } from './app-settings.js';
 
 const featureMethods = [
@@ -71,6 +72,7 @@ window.app = function app() {
         pairs: [], jobs: [], rclone_args: [], tuning: {},
         timeout_hours: 4, max_runtime_hours: 0,
         versions_lifecycle: { ...lifecycleDefaults }, bitrot_scrub: { ...scrubDefaults },
+        ransomware_guard: { ...ransomwareDefaults }, transfer_budget: { ...transferBudgetDefaults },
       },
       notifications: {},
       maintenance: {},
@@ -109,7 +111,7 @@ window.app = function app() {
     recovery: {
       loading: false, pair: '', points: [], pointId: '', path: '', items: [],
       selectedPaths: [], diff: null, staging: [], quarantine: [], error: '',
-      maxTotalMb: 512, handover: { password: '', passphrase: '', repeat: '', includePaths: false, downloaded: false },
+      maxTotalMb: 512, timeTravel: false, handover: { password: '', passphrase: '', repeat: '', includePaths: false, downloaded: false },
     },
     storageComposition: { loading: {}, data: {}, errors: {} },
     maintenance: { logs: [], loading: false, prune: null, database: null, logQuery: '' },
@@ -120,6 +122,8 @@ window.app = function app() {
     pbsInsights: null,
     bootDrill: null,
     bitrot: { loading: false, error: false, data: null, baselines: {} },
+    cloudQuota: { loading: false, error: false, data: null },
+    ransomwareStatus: { loading: false, error: false, data: null },
     vpn: { loading: false, error: false, data: null },
     activeTag: '',
     conflictCounts: {},
