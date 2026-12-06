@@ -39,8 +39,7 @@ export const recoveryMethods = {
   },
 
   async selectRecoveryPair(name) {
-    this.recovery.searchGeneration = (this.recovery.searchGeneration || 0) + 1;
-    requestControllers.get('recovery-search')?.abort();
+    this.clearRecoverySearch();
     requestControllers.get('recovery-diff')?.abort();
     requestControllers.get('recovery-browse')?.abort();
     requestControllers.get('recovery-points')?.abort();
@@ -53,9 +52,7 @@ export const recoveryMethods = {
     this.recovery.items = [];
     this.recovery.selectedPaths = [];
     this.recovery.diff = null;
-    this.recovery.searchResults = [];
     this.recovery.searchQuery = '';
-    this.recovery.searchLoading = false;
     await this.loadRecovery();
   },
 
@@ -114,10 +111,17 @@ export const recoveryMethods = {
 
   async startSelectiveRestore() {
     const selected = this.recovery.selectedPaths;
-    if (!selected.length || !this.recovery.pair) return;
+    const identity = this.recovery.pair;
+    const pointId = this.recovery.pointId || 'current';
+    if (!selected.length || !identity) return;
     if (!(await this.requestConfirmation(`Es werden ${selected.length} ausgewählte Einträge in das geschützte Staging zurückgeholt. Die produktiven Quellordner werden nicht überschrieben.`, { title: 'Wiederherstellung ins Staging starten', confirmLabel: 'Ins Staging wiederherstellen' }))) return;
-    const result = await this.api('POST', '/api/recovery/restore', { identity: this.recovery.pair, paths: selected, point_id: this.recovery.pointId || 'current', max_total_mb: Number(this.recovery.maxTotalMb) || 512 });
-    if (result?.ok) { this.showToast(`Recovery-Lauf #${result.job_id} gestartet`); this.recovery.selectedPaths = []; this.loadJobs(true); }
+    if (identity !== this.recovery.pair || pointId !== (this.recovery.pointId || 'current')) return;
+    const result = await this.api('POST', '/api/recovery/restore', { identity, paths: selected, point_id: pointId, max_total_mb: Number(this.recovery.maxTotalMb) || 512 });
+    if (result?.ok) {
+      this.showToast(`Recovery-Lauf #${result.job_id} gestartet`);
+      if (identity === this.recovery.pair && pointId === this.recovery.pointId) this.recovery.selectedPaths = [];
+      this.loadJobs(true);
+    }
   },
 
   async startFullSnapshot() {
@@ -199,19 +203,35 @@ export const recoveryMethods = {
     }
   },
 
-  async searchRecoveryFiles() {
+  clearRecoverySearch() {
+    this.recovery.searchGeneration = (this.recovery.searchGeneration || 0) + 1;
+    requestControllers.get('recovery-search')?.abort();
+    this.recovery.searchLoading = false;
+    this.recovery.searchResults = [];
+    this.recovery.searchCoverage = null;
+    this.recovery.searchError = '';
+  },
+
+  continueRecoverySearch() {
+    const coverage = this.recovery.searchCoverage;
+    if (coverage?.next_cursor) return this.searchRecoveryFiles(0, coverage.next_cursor);
+    if (coverage?.next_offset != null) return this.searchRecoveryFiles(coverage.next_offset);
+  },
+
+  async searchRecoveryFiles(offset = 0, cursor = null) {
+    if (!offset && !cursor) this.clearRecoverySearch();
     const generation = (this.recovery.searchGeneration || 0) + 1;
     this.recovery.searchGeneration = generation;
     const identity = this.recovery.pair;
     const q = String(this.recovery.searchQuery || '').trim();
-    if (q.length < 2 || !this.recovery.pair) {
-      this.recovery.searchResults = [];
-      this.recovery.searchLoading = false;
-      requestControllers.get('recovery-search')?.abort();
-      return;
-    }
+    if (q.length < 2 || !identity) return;
     this.recovery.searchLoading = true;
-    const params = new URLSearchParams({ identity: this.recovery.pair, q, limit: '50' });
+    this.recovery.searchError = '';
+    const params = new URLSearchParams({ identity, q, limit: '50', offset: String(offset) });
+    if (cursor) {
+      params.set('cursor_point', cursor.point_id);
+      params.set('after', cursor.after);
+    }
     const result = await this.api('GET', `/api/recovery/search?${params}`, undefined, {
       silent: true,
       captureError: true,
@@ -223,10 +243,38 @@ export const recoveryMethods = {
     if (q !== String(this.recovery.searchQuery || '').trim()) return;
     if (this.isStale(result)) return;
     if (!result || result.__error) {
-      this.showToast(this.errorText(result), 'err');
+      this.recovery.searchError = this.errorText(result);
       return;
     }
-    this.recovery.searchResults = result.results || [];
+    const results = [...this.recovery.searchResults, ...(result.results || [])];
+    this.recovery.searchResults = [...new Map(results.map((hit) => [JSON.stringify([hit.point_id, hit.path]), hit])).values()];
+    const previous = this.recovery.searchCoverage;
+    const coverage = result.coverage;
+    if (coverage) {
+      this.recovery.searchCoverage = {
+        ...coverage,
+        complete_points: (previous?.complete_points || 0) + coverage.complete_points,
+        partial_points: (previous?.partial_points || 0) - (cursor ? 1 : 0) + coverage.partial_points,
+        unavailable_points: (previous?.unavailable_points || 0) + coverage.unavailable_points,
+        issues: [...new Set([...(previous?.issues || []), ...coverage.issues])],
+      };
+    }
+  },
+
+  recoverySearchStatus() {
+    const coverage = this.recovery.searchCoverage;
+    if (!coverage) return '';
+    const lines = [
+      `${this.recovery.searchResults.length} Treffer. ${coverage.complete_points} von ${coverage.total_points} angezeigten Ständen vollständig durchsucht.`,
+    ];
+    if (coverage.partial_points) lines.push(`${coverage.partial_points} nur teilweise durchsucht.`);
+    if (coverage.unavailable_points) lines.push(`${coverage.unavailable_points} nicht lesbar.`);
+    if (coverage.issues.includes('version_catalog')) lines.push('Eine Versionsablage war nicht lesbar.');
+    if (coverage.issues.includes('version_catalog_limit')) lines.push('Die Liste der Wiederherstellungspunkte ist begrenzt.');
+    if (coverage.issues.includes('time_limit')) lines.push('Das Zeitlimit wurde erreicht.');
+    if (coverage.next_cursor) lines.push('Die Suche kann in diesem Stand fortgesetzt werden.');
+    else if (coverage.issues.includes('result_limit') && coverage.partial_points) lines.push('Ein genauerer Suchbegriff kann weitere Treffer in teilweise durchsuchten Ständen zeigen.');
+    return lines.join(' ');
   },
 
   async selectRecoverySearchResult(hit) {
@@ -234,12 +282,47 @@ export const recoveryMethods = {
     const identity = this.recovery.pair;
     if (this.recovery.pointId !== hit.point_id) this.recovery.selectedPaths = [];
     this.recovery.pointId = hit.point_id;
+    this.recovery.timeTravel = false;
     const parent = hit.path.includes('/') ? hit.path.slice(0, hit.path.lastIndexOf('/')) : '';
     await this.loadRecoveryBrowse(parent);
     if (identity !== this.recovery.pair || hit.point_id !== this.recovery.pointId) return;
     if (!this.recovery.selectedPaths.includes(hit.path)) {
+      if (this.recovery.selectedPaths.length >= 100) {
+        this.showToast('Es können bis zu 100 Dateien ausgewählt werden.', 'warn');
+        return;
+      }
       this.toggleRecoveryPath(hit.path, true);
     }
+    this.$nextTick?.(() => this.$refs?.restoreSelectedButton?.focus());
+  },
+
+  async loadWeeklyProtectionReport() {
+    const report = this.recovery.weeklyReport;
+    if (report.loading) return;
+    report.loading = true;
+    report.error = '';
+    try {
+      const result = await this.api('GET', '/api/recovery/weekly-report', undefined, {
+        silent: true,
+        captureError: true,
+        requestKey: 'weekly-protection-report',
+      });
+      if (this.isStale(result)) return;
+      if (result?.schema === 'sicherpfad-weekly-protection-v1') report.data = result;
+      else report.error = this.errorText(result);
+    } finally {
+      report.loading = false;
+    }
+  },
+
+  weeklyIncidentLabel(item) {
+    if (item.type === 'backup') return 'Letzter Sicherungslauf fehlgeschlagen';
+    return ({
+      never: 'Restore-Nachweis fehlt',
+      failed: 'Restore-Prüfung fehlgeschlagen',
+      stale: 'Restore-Nachweis nicht mehr gültig',
+      partial: 'Restore-Stichprobe unvollständig',
+    })[item.state] || 'Restore-Nachweis prüfen';
   },
 
   async loadTimeTravelHistory(item) {
@@ -510,5 +593,43 @@ export const recoveryMethods = {
   recoveryBreadcrumbs() {
     const parts = String(this.recovery.path || '').split('/').filter(Boolean);
     return [{ label: 'Wurzel', path: '' }, ...parts.map((part, index) => ({ label: part, path: parts.slice(0, index + 1).join('/') }))];
+  },
+
+  async loadRecoveryCalendar() {
+    const state = this.recovery.calendar;
+    if (state.loading) return;
+    state.loading = true;
+    state.error = '';
+    try {
+      const result = await this.api('GET', '/api/recovery/calendar?days=14', undefined, {
+        silent: true,
+        captureError: true,
+        requestKey: 'recovery-calendar',
+      });
+      if (this.isStale(result)) return;
+      if (result && !result.__error) state.data = result;
+      else state.error = this.errorText(result);
+    } finally {
+      state.loading = false;
+    }
+  },
+
+  async loadRecoveryPass() {
+    const state = this.recovery.pass;
+    if (state.loading) return;
+    state.loading = true;
+    state.error = '';
+    try {
+      const result = await this.api('GET', '/api/recovery/pass', undefined, {
+        silent: true,
+        captureError: true,
+        requestKey: 'recovery-pass',
+      });
+      if (this.isStale(result)) return;
+      if (result && !result.__error) state.data = result;
+      else state.error = this.errorText(result);
+    } finally {
+      state.loading = false;
+    }
   },
 };

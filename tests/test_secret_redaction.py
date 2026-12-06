@@ -55,6 +55,21 @@ def test_urls_and_structured_tokens_are_redacted_without_hiding_safe_parts():
     assert redacted["jwt"] == REDACTED
 
 
+def test_url_fragment_tokens_are_redacted_without_hiding_plain_anchors():
+    payload = {
+        "oauth": "https://example.test/callback#access_token=fragment-canary&state=ok",
+        "route": "https://example.test/#/callback?refresh_token=route-canary&page=2",
+        "anchor": "https://example.test/help#installation",
+    }
+
+    redacted = redact_secrets(payload)
+    assert "fragment-canary" not in redacted["oauth"]
+    assert "route-canary" not in redacted["route"]
+    assert "state=ok" in redacted["oauth"]
+    assert "page=2" in redacted["route"]
+    assert redacted["anchor"] == payload["anchor"]
+
+
 def test_harmless_metadata_and_similar_words_remain_visible():
     payload = {
         "token_count": 12,

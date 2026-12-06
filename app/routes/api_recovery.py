@@ -12,7 +12,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path, PurePosixPath
-from typing import Any, Mapping
+from typing import Annotated, Any, Mapping
 
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -46,6 +46,7 @@ from ..jobs.selective_restore import (
 )
 from ..recovery_points import (
     RecoveryPointError,
+    RecoverySearchCursorError,
     _is_remote,
     _local_browse,
     _remote_listing,
@@ -53,6 +54,7 @@ from ..recovery_points import (
     compare_points,
     list_points,
     point_target,
+    search_points,
 )
 from ..secret_redaction import REDACTED, redact_secrets
 from ..security import require_csrf
@@ -216,6 +218,84 @@ def recovery_calendar(days: int = Query(90, ge=7, le=366)) -> dict[str, Any]:
         ),
         "timezone": timezone,
     }
+
+
+def build_weekly_report() -> dict[str, Any]:
+    now = time.time()
+    week = 7 * 86400
+    database = get_db()
+    overview = api_diagnostics.overview()
+    storage = api_storage.overview(include_remote=False, refresh_sizes=False)
+    overdue = []
+    incidents = []
+    expiring = []
+    active_names = set()
+    for health in (overview.get("pairs") or {}).get("health") or []:
+        name = health["name"]
+        active_names.add(name)
+        if health.get("overdue"):
+            overdue.append({"name": name, "last_success": health.get("last_success")})
+        if health.get("error"):
+            incidents.append(
+                {"name": name, "type": "backup", "job_id": health.get("job_id")}
+            )
+    for item in storage.get("pairs") or []:
+        if item.get("name") not in active_names:
+            continue
+        evidence = item.get("restore_evidence") or {}
+        valid_until = evidence.get("valid_until")
+        if (
+            evidence.get("valid")
+            and isinstance(valid_until, (int, float))
+            and now < valid_until <= now + 2 * 86400
+        ):
+            expiring.append({"name": item["name"], "valid_until": valid_until})
+        elif evidence.get("state") in {"never", "failed", "stale", "partial"}:
+            incidents.append(
+                {
+                    "name": item["name"],
+                    "type": "restore",
+                    "state": evidence["state"],
+                    "job_id": evidence.get("job_id"),
+                }
+            )
+    quarantine = protection.anomaly_status(database, _pairs(get_config().snapshot()))
+    return {
+        "schema": "sicherpfad-weekly-protection-v1",
+        "generated_at": now,
+        "current": {
+            "from": now - week,
+            "until": now,
+            **database.job_statistics(since=now - week, before=now),
+        },
+        "previous": {
+            "from": now - 2 * week,
+            "until": now - week,
+            **database.job_statistics(since=now - 2 * week, before=now - week),
+        },
+        "overdue": overdue,
+        "incidents": incidents,
+        "quarantined": quarantine["active"],
+        "expiring": sorted(expiring, key=lambda item: item["valid_until"]),
+    }
+
+
+@router.get("/weekly-report")
+def weekly_report(response: Response) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "no-store"
+    return build_weekly_report()
+
+
+@router.get("/weekly-report/export")
+def export_weekly_report() -> Response:
+    return Response(
+        json.dumps(build_weekly_report(), ensure_ascii=False, indent=2),
+        media_type="application/json",
+        headers={
+            "Content-Disposition": "attachment; filename=sicherpfad-wochenbericht.json",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.get("/policies")
@@ -822,107 +902,38 @@ def search_recovery_files(
     identity: str = Query(min_length=1, max_length=128),
     q: str = Query(min_length=1, max_length=128),
     limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0, le=1000),
+    cursor_point: Annotated[str | None, Query(min_length=1, max_length=128)] = None,
+    after: Annotated[str | None, Query(pattern=r"^[a-f0-9]{64}$")] = None,
 ) -> dict[str, Any]:
-    """Durchsucht verfügbare Wiederherstellungspunkte eines Datenwegs nach Dateinamen."""
+    """Durchsucht lokale und Cloud-Wiederherstellungspunkte eines Datenwegs."""
     config = get_config().snapshot()
     pair = _find_pair(config, identity)
     needle = q.strip().casefold()
+    response = {"pair": str(pair.get("name") or ""), "query": q, "results": []}
     if not needle:
-        return {"pair": str(pair.get("name") or ""), "query": q, "results": []}
+        return response
+    if (cursor_point is None) != (after is None):
+        raise HTTPException(400, "Unvollständige Suchfortsetzung")
     try:
-        points = list_points(config, pair)
-    except RecoveryPointError as exc:
-        raise HTTPException(502, str(exc)) from exc
-
-    results: list[dict[str, Any]] = []
-    for point in points[:25]:
-        point_id = str(point.get("id") or "")
-        point_label = str(point.get("label") or point_id)
-        if not point_id:
-            continue
-        if point_id.startswith("full-"):
-            try:
-                manifest = load_manifest(config, pair, point_id)
-            except Exception:
-                continue
-            entries = manifest.get("entries") or []
-            if isinstance(entries, list):
-                for meta in entries:
-                    rel_path = str(meta.get("path") or "")
-                    rel_str = str(rel_path)
-                    if needle in rel_str.casefold():
-                        results.append(
-                            {
-                                "point_id": point_id,
-                                "point_label": point_label,
-                                "path": rel_str,
-                                "name": PurePosixPath(rel_str).name,
-                                "size": (meta or {}).get("size")
-                                if isinstance(meta, Mapping)
-                                else None,
-                                "modified_at": point.get("created_at"),
-                            }
-                        )
-                        if len(results) >= limit:
-                            break
-        else:
-            try:
-                target = (
-                    _endpoints(pair)[1]
-                    if point_id == "current"
-                    else point_target(config, pair, point_id)
-                )
-            except Exception:
-                continue
-            if not _is_remote(target):
-                base = Path(target).expanduser()
-                if not base.is_dir():
-                    continue
-                scanned = 0
-                for root_dir, dirs, files in os.walk(base, followlinks=False):
-                    dirs[:] = [
-                        d
-                        for d in dirs
-                        if d
-                        not in {
-                            "Sicherpfad",
-                            ".sicherpfad-snapshots",
-                            ".rclone-versions",
-                        }
-                    ]
-                    for fname in files:
-                        scanned += 1
-                        if scanned > 5000 or len(results) >= limit:
-                            break
-                        rel_str = (Path(root_dir) / fname).relative_to(base).as_posix()
-                        if needle in rel_str.casefold():
-                            try:
-                                st = (Path(root_dir) / fname).lstat()
-                                size = st.st_size
-                                mtime = st.st_mtime
-                            except OSError:
-                                size = None
-                                mtime = None
-                            results.append(
-                                {
-                                    "point_id": point_id,
-                                    "point_label": point_label,
-                                    "path": rel_str,
-                                    "name": fname,
-                                    "size": size,
-                                    "modified_at": mtime,
-                                }
-                            )
-                    if scanned > 5000 or len(results) >= limit:
-                        break
-        if len(results) >= limit:
-            break
-
-    return {
-        "pair": str(pair.get("name") or ""),
-        "query": q,
-        "results": results[:limit],
-    }
+        return {
+            **response,
+            **search_points(
+                config,
+                pair,
+                needle,
+                offset=offset,
+                limit=limit,
+                cursor_point=cursor_point,
+                after=after,
+            ),
+        }
+    except RecoverySearchCursorError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except (RecoveryPointError, OSError) as exc:
+        raise HTTPException(
+            502, "Wiederherstellungspunkte konnten nicht ermittelt werden"
+        ) from exc
 
 
 __all__ = ["build_recovery_pass", "encrypted_handover", "router"]

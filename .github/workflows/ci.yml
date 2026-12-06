@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
@@ -53,18 +53,18 @@ jobs:
       - name: Verify real Google OAuth configuration states without account access
         if: matrix.python-version == '3.12'
         run: python -m pytest -q tests/test_remote_setup.py -k real_own_drive
-      - name: Install verified rclone 1.74.4 for production-version OAuth tests
+      - name: Install verified rclone 1.76.0 for production-version OAuth tests
         if: matrix.python-version == '3.12'
         run: |
           TASK_RCLONE_DIR="$(mktemp -d "$RUNNER_TEMP/rclone-oauth.XXXXXX")"
           TASK_RCLONE_ARCHIVE="$TASK_RCLONE_DIR/rclone.zip"
           curl --fail --location --proto '=https' --tlsv1.2 --retry 2 \
             --output "$TASK_RCLONE_ARCHIVE" \
-            https://github.com/rclone/rclone/releases/download/v1.74.4/rclone-v1.74.4-linux-amd64.zip
+            https://github.com/rclone/rclone/releases/download/v1.76.0/rclone-v1.76.0-linux-amd64.zip
           printf '%s  %s\n' \
-            fe435e0c36228e7c2f116a8701f01127bb1f694005fc11d1f27186c8bca4115d \
+            b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7 \
             "$TASK_RCLONE_ARCHIVE" | sha256sum --check -
-          unzip -p "$TASK_RCLONE_ARCHIVE" rclone-v1.74.4-linux-amd64/rclone > "$TASK_RCLONE_DIR/rclone"
+          unzip -p "$TASK_RCLONE_ARCHIVE" rclone-v1.76.0-linux-amd64/rclone > "$TASK_RCLONE_DIR/rclone"
           chmod 755 "$TASK_RCLONE_DIR/rclone"
           echo "$TASK_RCLONE_DIR" >> "$GITHUB_PATH"
       - name: Verify production-version Google OAuth states without account access

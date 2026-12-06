@@ -286,6 +286,13 @@ export const systemMethods = {
     if (result) this.maintenance.database = result;
   },
 
+  databaseIntegrityLabel() {
+    const ok = this.maintenance.database?.integrity?.ok;
+    if (ok === true) return 'Konsistent';
+    if (ok === false) return 'Integritätsprüfung fehlgeschlagen';
+    return 'Nicht geprüft';
+  },
+
   async pruneDatabase() {
     if (!(await this.requestConfirmation(
       'Alte Jobhistorie gemäß Aufbewahrung löschen?',

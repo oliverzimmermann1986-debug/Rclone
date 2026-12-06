@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, SecretStr
 
 from ..auth import require_auth, require_reauthentication
-from ..lockdown import activate_lockdown, lockdown_state, release_lockdown
+from ..lockdown import (
+    LockdownTransitionBusy,
+    activate_lockdown,
+    lockdown_state,
+    release_lockdown,
+)
 from ..security import require_csrf
 
 router = APIRouter(
@@ -36,7 +41,10 @@ def start_lockdown(
     body: LockdownRequest, request: Request, user: str = Depends(require_auth)
 ) -> dict[str, Any]:
     require_reauthentication(request, user, body.password.get_secret_value())
-    return activate_lockdown(actor=user, reason=body.reason)
+    try:
+        return activate_lockdown(actor=user, reason=body.reason)
+    except LockdownTransitionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc
 
 
 @router.post("/release")
@@ -44,4 +52,7 @@ def end_lockdown(
     body: ReleaseRequest, request: Request, user: str = Depends(require_auth)
 ) -> dict[str, Any]:
     require_reauthentication(request, user, body.password.get_secret_value())
-    return release_lockdown(actor=user)
+    try:
+        return release_lockdown(actor=user)
+    except LockdownTransitionBusy as exc:
+        raise HTTPException(409, str(exc)) from exc

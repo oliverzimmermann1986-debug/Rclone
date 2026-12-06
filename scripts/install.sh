@@ -282,6 +282,26 @@ apt-get install -y --no-install-recommends \
   python3 python3-venv python3-pip python3-dev build-essential \
   rclone sqlite3 sudo tzdata
 
+if ! python3 -c 'import sys; raise SystemExit(sys.version_info < (3, 11))'; then
+  echo "Abbruch: Python >= 3.11 ist für die sichere Installation erforderlich." >&2
+  exit 1
+fi
+
+RCLONE_VERSION_LINE=$(rclone version)
+RCLONE_VERSION_LINE=${RCLONE_VERSION_LINE%%$'\n'*}
+if [[ "$RCLONE_VERSION_LINE" =~ ^rclone[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+  RCLONE_MAJOR=${BASH_REMATCH[1]}
+  RCLONE_MINOR=${BASH_REMATCH[2]}
+else
+  echo "Abbruch: rclone-Version konnte nicht zuverlässig ermittelt werden." >&2
+  exit 1
+fi
+if (( RCLONE_MAJOR < 1 || (RCLONE_MAJOR == 1 && RCLONE_MINOR < 76) )); then
+  echo "Abbruch: rclone >= 1.76.0 ist für die sichere Installation erforderlich (gefunden: $RCLONE_VERSION_LINE)." >&2
+  echo "Installiere eine aktuelle rclone-Version und starte die Installation erneut." >&2
+  exit 1
+fi
+
 ln -sf /usr/share/zoneinfo/Europe/Berlin /etc/localtime
 printf '%s\n' "Europe/Berlin" > /etc/timezone
 

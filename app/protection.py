@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 from .db import Database
 from .jobs.scheduler import rclone_history_key
 from .jobs.pair_planner import is_remote, pairs_conflict
-from .rclone_args import rclone_subprocess_env
+from .rclone_bounded import bounded_rclone_capture
 from .security import normalize_remote_path
 from .restore_evidence import is_partial_restore_summary
 
@@ -151,9 +151,7 @@ def active_quarantine(
     pair: Mapping[str, Any],
     configured_pairs: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any] | None:
-    """Apply existing quarantine to destructive aliases and overlapping data paths."""
-    if not is_destructive(pair):
-        return None
+    """Apply existing quarantine to every productive transfer on overlapping paths."""
     quarantines = _load_state(database)["quarantines"]
     own = quarantines.get(_state_key(pair))
     if isinstance(own, dict):
@@ -213,7 +211,7 @@ def measure_path(
     """Measure an endpoint without interpreting a failed measurement as zero."""
 
     try:
-        result = subprocess.run(
+        result = bounded_rclone_capture(
             [
                 "rclone",
                 "size",
@@ -222,15 +220,12 @@ def measure_path(
                 "--",
                 str(path),
             ],
-            capture_output=True,
-            text=True,
+            max_bytes=64 * 1024,
             timeout=max(10, min(int(timeout_seconds), 900)),
-            stdin=subprocess.DEVNULL,
-            env=rclone_subprocess_env(),
         )
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "Größenmessung hat das Zeitlimit überschritten"}
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         return {"ok": False, "error": str(exc)}
     if result.returncode != 0:
         return {
@@ -256,7 +251,12 @@ def evaluate_anomaly(
     settings: Mapping[str, Any],
 ) -> dict[str, Any]:
     if not measurement.get("ok"):
-        return {"blocked": False, "measured": False, "error": measurement.get("error")}
+        return {
+            "blocked": True,
+            "measured": False,
+            "reason": "measurement_failed",
+            "error": measurement.get("error"),
+        }
     if not baseline:
         return {"blocked": False, "measured": True, "reason": "baseline_created"}
     old_count = max(0, int(baseline.get("count") or 0))
@@ -300,7 +300,11 @@ def preflight_anomaly_guard(
     if existing is not None:
         return existing
     settings = guard_settings(backup, pair)
-    if not settings["enabled"] or not is_destructive(pair):
+    # A push/copy does not delete at the destination, but can still replace a
+    # clean backup with a damaged source and should use the same source baseline.
+    if not settings["enabled"] or not (
+        is_destructive(pair) or str(pair.get("direction") or "").casefold() == "push"
+    ):
         return {"blocked": False, "enabled": False}
     key = _state_key(pair)
     state = _load_state(database)

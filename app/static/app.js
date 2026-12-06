@@ -45,7 +45,7 @@ window.app = function app() {
     configLoaded: false,
     configError: '',
     pending: {
-      backup: false, plan: false, quick: false, pbs: false, pbsCancel: false,
+      backup: false, plan: false, quick: false, cloudTransfer: false, pbs: false, pbsCancel: false,
       save: false, validate: false, filter: false, password: false, definition: false, retry: false,
       bootDrill: false, bitrot: false,
     },
@@ -53,6 +53,7 @@ window.app = function app() {
     lockdownDialog: { show: false, reason: '', password: '', error: '', submitting: false },
     webauthnStatus: { loaded: false, enabled: false, passkey: false, security_key: false },
     lockdownSteps: [],
+    lockdownMounts: [],
     currentPasswordDialog: { show: false, password: '', error: '' },
     confirmationDialog: {
       show: false,
@@ -63,10 +64,12 @@ window.app = function app() {
     },
 
     overview: { loading: false, data: null },
-    status: { backup: null, check: null, quicksync: null, restoretest: null, pbs: null, bitrotscrub: null, bootdrill: null, recovery: null },
+    status: { backup: null, check: null, quicksync: null, restoretest: null, pbs: null, bitrotscrub: null, cloudtransfer: null, bootdrill: null, recovery: null },
     progress: null,
     sse: null,
+    jobLogSse: null,
     progressStream: { startedAt: null, lastMessageAt: null, retryTimer: null, retryAttempts: 0 },
+    sessions: { loading: false, items: [], idleTimeout: 0, error: '' },
     storageLoading: false,
     storageState: 'loading',
     storageError: '',
@@ -110,6 +113,7 @@ window.app = function app() {
     hooksAvailable: [],
     pairSearch: '',
     pairFilter: 'all',
+    pairCloudFilter: '',
     newPairPreset: 'push-copy',
     pairWizard: {
       open: false, step: 1, preset: '', name: '', source: '', target: '',
@@ -137,7 +141,10 @@ window.app = function app() {
       loading: false, pair: '', points: [], pointId: '', path: '', items: [],
       selectedPaths: [], diff: null, staging: [], quarantine: [], error: '',
       maxTotalMb: 512, timeTravel: false,
-      searchQuery: '', searchResults: [], searchLoading: false,
+      searchQuery: '', searchResults: [], searchLoading: false, searchCoverage: null, searchError: '',
+      weeklyReport: { loading: false, data: null, error: '' },
+      calendar: { loading: false, data: null, error: '' },
+      pass: { loading: false, data: null, error: '' },
       vault: { loading: false, items: [], filterPair: '', error: '' },
       handover: { password: '', passphrase: '', repeat: '', includePaths: false, downloaded: false },
       handoverImport: { envelopeText: '', fileName: '', passphrase: '', password: '', busy: false, preview: null, mappings: {}, result: null, error: '' },
@@ -153,6 +160,7 @@ window.app = function app() {
     bootDrill: null,
     bitrot: { loading: false, error: false, data: null, baselines: {} },
     cloudQuota: { loading: false, error: false, data: null },
+    cloudConnections: { loading: false, loaded: false, error: '', items: [], truncated: false },
     ransomwareStatus: { loading: false, error: false, data: null },
     canaryVerify: {},
     vpn: { loading: false, error: false, data: null },
@@ -174,6 +182,7 @@ window.app = function app() {
 
     quickModal: { show: false },
     quick: emptyQuick(),
+    cloudTransfer: { show: false, source: '', destination: '' },
     picker: {
       show: false, mode: null, idx: null, current: '', parent: null,
       kind: 'local', paths: { local: '', remote: '' }, isRoot: true,

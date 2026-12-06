@@ -158,6 +158,7 @@ def test_unsaved_pair_connection_test_uses_inline_draft(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(api_test.subprocess, "run", fake_run)
+    monkeypatch.setattr(api_test, "bounded_rclone_capture", fake_run)
     (tmp_path / "source").mkdir()
     draft = {
         "name": "Entwurf",

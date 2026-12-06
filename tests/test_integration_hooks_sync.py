@@ -35,6 +35,7 @@ def test_excludes_follow_protection_and_precede_includes():
         "- /Sicherpfad/**",
         "- /.sicherpfad-snapshots/**",
         "- /.rclone-versions/**",
+        "- /.zfs/**",
         "- /tmp/a\\[1\\].txt",
         "+ keep/**",
         "- **",
@@ -308,7 +309,9 @@ def zfs(monkeypatch):
 @pytest.mark.parametrize("rc", [0, 1])
 def test_zfs_snapshot_is_rclone_source_and_destroyed(sync, zfs, tmp_path, rc):
     sync.state["rc"] = rc
-    local = str(tmp_path / "Fotos")
+    local_dir = tmp_path / "Fotos"
+    local_dir.mkdir()
+    local = str(local_dir)
     summary = sync({**PUSH, "local": local, "zfs_snapshot": True})
 
     cmd = sync.events[-1][1]
@@ -322,7 +325,9 @@ def test_zfs_snapshot_is_rclone_source_and_destroyed(sync, zfs, tmp_path, rc):
 
 def test_zfs_cleanup_error_becomes_warning(sync, zfs, tmp_path):
     zfs.cleanup_error = True
-    summary = sync({**PUSH, "local": str(tmp_path / "Fotos"), "zfs_snapshot": True})
+    local_dir = tmp_path / "Fotos"
+    local_dir.mkdir()
+    summary = sync({**PUSH, "local": str(local_dir), "zfs_snapshot": True})
     assert summary["ok"] is True
     assert summary["zfs_snapshot"]["cleanup_error"] == "busy"
     assert summary["warning"].endswith("ZFS-Snapshot konnte nicht entfernt werden")
@@ -371,7 +376,9 @@ def test_versions_lifecycle_only_after_successful_real_run(
 
     monkeypatch.setattr(versions_lifecycle, "apply_lifecycle", lifecycle)
     sync.state["rc"] = rc
-    summary = sync({**PUSH, "local": str(tmp_path / "Fotos")}, dry_run=dry_run)
+    local_dir = tmp_path / "Fotos"
+    local_dir.mkdir()
+    summary = sync({**PUSH, "local": str(local_dir)}, dry_run=dry_run)
 
     assert calls == ([False] if result is not None else [])
     assert summary.get("warning", "").endswith(expected_warning or "")

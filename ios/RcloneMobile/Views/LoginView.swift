@@ -15,13 +15,13 @@ struct LoginView: View {
     @State private var loginTask: Task<Void, Never>?
     @State private var showHTTPWarning = false
     @State private var showingOfflineCard = false
+    @State private var showingServerOverview = false
     @State private var showingLegalInformation = false
     @FocusState private var focusedField: LoginFieldID?
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground)
-                .ignoresSafeArea()
+            SicherpfadGlassBackdrop()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -70,17 +70,26 @@ struct LoginView: View {
                     }
 
                     if selectedTarget == nil {
-                        Button("Weiter zur Anmeldung", action: chooseServer)
-                            .frame(maxWidth: .infinity, minHeight: 52)
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .tint(.green)
-                            .disabled(isSigningIn || server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            .padding(.top, 22)
-                            .accessibilityHint("Prüft nur das Adressformat. Eine Verbindung wird erst bei der Anmeldung aufgebaut.")
+                        Button(action: chooseServer) {
+                            Text("Weiter zur Anmeldung")
+                                .fontWeight(.semibold)
+                                .frame(maxWidth: .infinity, minHeight: 52)
+                        }
+                        .buttonStyle(SicherpfadGlassProminentButtonStyle())
+                        .disabled(isSigningIn || server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .padding(.top, 22)
+                        .accessibilityHint("Prüft nur das Adressformat. Eine Verbindung wird erst bei der Anmeldung aufgebaut.")
                     } else {
                         loginButton.padding(.top, 22)
                         secureLoginButtons.padding(.top, 14)
+                    }
+                    if !model.savedServerProfiles.isEmpty {
+                        Button("Alle Server ansehen") {
+                            focusedField = nil
+                            showingServerOverview = true
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .disabled(isSigningIn)
                     }
                     Button("Offline-Notfallkarte") { showingOfflineCard = true }
                         .font(.footnote).frame(maxWidth: .infinity, minHeight: 44).padding(.top, 14)
@@ -94,8 +103,7 @@ struct LoginView: View {
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity, minHeight: 48)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+                    .buttonStyle(SicherpfadGlassSecondaryButtonStyle())
                     .disabled(isSigningIn)
                     .padding(.top, 10)
                     .accessibilityHint("Öffnet eine lokale, unveränderliche Vorschau ohne Server und ohne echte Daten.")
@@ -146,6 +154,16 @@ struct LoginView: View {
         }
         .sheet(isPresented: $showingLegalInformation) { LegalInformationSheet() }
         .sheet(isPresented: $showingOfflineCard) { OfflineRecoveryCardView() }
+        .sheet(isPresented: $showingServerOverview) {
+            NavigationStack {
+                ServerOverviewView()
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Fertig") { showingServerOverview = false }
+                        }
+                    }
+            }
+        }
         .alert("Passwort unverschlüsselt senden?", isPresented: $showHTTPWarning) {
             Button("Abbrechen", role: .cancel) {}
             Button("Über HTTP anmelden", role: .destructive, action: performLogin)
@@ -155,11 +173,16 @@ struct LoginView: View {
     }
 
     private var brand: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 14) {
             Image("SicherpfadMark")
                 .resizable().scaledToFit()
-                .frame(width: 44, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .frame(width: 48, height: 48)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.50), lineWidth: 1)
+                }
+                .shadow(color: SicherpfadGlassPalette.emerald.opacity(0.42), radius: 14, y: 5)
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -200,11 +223,7 @@ struct LoginView: View {
                 .padding(.bottom, 10)
 
         }
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(.primary.opacity(0.07), lineWidth: 1)
-        }
+        .sicherpfadGlassCard(cornerRadius: 22)
     }
 
     private var credentialForm: some View {
@@ -244,11 +263,7 @@ struct LoginView: View {
             .onSubmit(login)
         }
         .disabled(isSigningIn)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(.primary.opacity(0.07), lineWidth: 1)
-        }
+        .sicherpfadGlassCard(cornerRadius: 22)
     }
 
     private var loginButton: some View {
@@ -262,9 +277,7 @@ struct LoginView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 52)
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .tint(.green)
+        .buttonStyle(SicherpfadGlassProminentButtonStyle())
         .disabled(!isSigningIn && (selectedTarget == nil || username.isEmpty || password.isEmpty))
         .accessibilityLabel(isSigningIn ? "Anmeldung abbrechen" : "Bei Sicherpfad anmelden")
         .accessibilityHint(isSigningIn
@@ -281,14 +294,15 @@ struct LoginView: View {
                     } label: {
                         Label(profile.name, systemImage: "server.rack")
                             .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SicherpfadGlassSecondaryButtonStyle(cornerRadius: 14))
                     .disabled(isSigningIn)
                     .accessibilityHint("Wählt diese Adresse und öffnet die Anmeldung. Das Passwort wird nicht gespeichert.")
                 }
             }
+            .padding(.vertical, 4)
         }
 
     }
@@ -308,8 +322,7 @@ struct LoginView: View {
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(SicherpfadGlassSecondaryButtonStyle())
             .disabled(isSigningIn || selectedTarget?.supportsPasskeys != true)
 
             Button { performWebAuthn(method: "security_key") } label: {
@@ -317,8 +330,7 @@ struct LoginView: View {
                     .fontWeight(.semibold)
                     .frame(maxWidth: .infinity, minHeight: 48)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(SicherpfadGlassSecondaryButtonStyle())
             .disabled(isSigningIn || selectedTarget?.supportsPasskeys != true)
 
             if selectedTarget?.supportsPasskeys != true {
@@ -451,7 +463,7 @@ struct ServerLoginTargetCard: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .sicherpfadGlassCard(cornerRadius: 20, accent: target.usesHTTPS ? SicherpfadGlassPalette.emerald : .orange)
     }
 }
 

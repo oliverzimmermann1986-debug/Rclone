@@ -30,6 +30,7 @@ WEB_CACHE_ASSETS = (
     "app-icon-1024.png",
     "workspace.js",
     "workspace.css",
+    "glass.css",
 )
 
 

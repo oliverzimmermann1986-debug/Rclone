@@ -685,18 +685,57 @@ code { font-family: var(--mono); }
 }
 
 .overall-progress, .progress-track {
+  display: block;
+  width: 100%;
   height: 7px; overflow: hidden;
+  border: 0;
   border-radius: 999px;
   background: var(--surface-3);
+  appearance: none;
+  -webkit-appearance: none;
+  color: var(--running);
+}
+.overall-progress::-webkit-progress-bar, .progress-track::-webkit-progress-bar {
+  background: var(--surface-3);
+  border-radius: 999px;
+}
+.overall-progress::-webkit-progress-value, .progress-track::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--running);
+}
+.overall-progress::-moz-progress-bar, .progress-track::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--running);
 }
 .overall-progress > div, .progress-track > div {
   height: 100%; border-radius: 999px;
   background: var(--running);
 }
+.progress-track.ok::-webkit-progress-value, .progress-track.done::-webkit-progress-value,
+.progress-track.ok::-moz-progress-bar, .progress-track.done::-moz-progress-bar,
 .progress-track > div.ok, .progress-track > div.done { background: var(--ok); }
+.progress-track.warn::-webkit-progress-value, .progress-track.warn::-moz-progress-bar,
 .progress-track > div.warn { background: var(--warning); }
+.progress-track.error::-webkit-progress-value, .progress-track.error::-moz-progress-bar,
 .progress-track > div.error { background: var(--danger); }
+.progress-track.pending::-webkit-progress-value, .progress-track.pending::-moz-progress-bar,
 .progress-track > div.pending { background: var(--border-strong); }
+.form-grid.align-start { align-items: start; }
+.field-action-btn { margin-top: 0.4rem; }
+.canary-verify-summary { display: block; margin-top: 4px; }
+.trend-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.trend-card { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm, 10px); background: var(--surface-2); }
+.trend-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 12px; color: var(--text-soft); }
+.trend-head strong { color: var(--text); font-size: 13px; }
+.sparkline { display: block; width: 100%; height: 34px; }
+.sparkline polyline { stroke: var(--primary); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.quota-forecast-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.quota-forecast-list li { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; }
+.calendar-strip { display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 6px; margin-top: 8px; }
+.calendar-day { padding: 6px 8px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); display: grid; gap: 2px; font-size: 11px; }
+.calendar-day.ok { border-color: var(--ok); }
+.calendar-day.error { border-color: var(--danger); }
+.session-list { display: grid; gap: 8px; margin-bottom: 14px; }
 
 .pair-progress-list { display: grid; gap: 12px; }
 .pair-progress-item { display: grid; gap: 7px; }
@@ -2287,10 +2326,7 @@ html[data-density="compact"] .job-row { min-height: 54px; }
 }
 .path-copy:hover { color: var(--text); text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
 .path-copy:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; border-radius: 2px; }
-.copy-delta { display: grid; grid-template-columns: minmax(44px, 1fr) auto; align-items: center; gap: 6px; margin-top: 4px; }
-.copy-delta > span { display: block; height: 4px; overflow: hidden; border-radius: 99px; background: var(--surface-3); }
-.copy-delta i { display: block; height: 100%; border-radius: inherit; background: var(--text-soft); }
-.copy-delta small { color: var(--text-soft); font-size: 10px; white-space: nowrap; }
+.copy-delta { display: block; margin-top: 4px; color: var(--text-soft); white-space: normal; }
 .restore-evidence.passed { color: var(--ok); }
 .restore-evidence.partial, .restore-evidence.stale { color: var(--warn); }
 .restore-evidence.failed { color: var(--danger); }

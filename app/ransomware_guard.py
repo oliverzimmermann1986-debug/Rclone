@@ -115,6 +115,12 @@ def ransomware_settings(
         "max_suspect_files": _clamp_int(
             value("max_suspect_files", 1), default=1, minimum=1, maximum=10_000
         ),
+        "max_scan_entries": _clamp_int(
+            value("max_scan_entries", 50_000),
+            default=50_000,
+            minimum=1,
+            maximum=10_000_000,
+        ),
         "auto_lockdown": bool(value("auto_lockdown", False)),
         "canary_file": canary_file,
         "canary_sha256": canary_sha256,
@@ -557,11 +563,6 @@ def check_canary(
     }
 
 
-_DIR_WATERMARK_CACHE: dict[
-    tuple[str, tuple[str, ...]], tuple[int, int, str, str, list[str]]
-] = {}
-
-
 def scan_suspect_extensions(
     source: str,
     *,
@@ -569,13 +570,16 @@ def scan_suspect_extensions(
     max_suspect_files: int = 1,
     max_scan_entries: int = 50_000,
     ignore_dirs: Sequence[str] = (
+        "Sicherpfad",
+        ".sicherpfad-snapshots",
         ".rclone-versions",
-        ".sicherpfad-sqlite",
         ".zfs",
     ),
 ) -> dict[str, Any]:
     cleaned_source = str(source or "").strip()
-    if not cleaned_source or is_remote(cleaned_source):
+    if is_remote(cleaned_source):
+        # Extension checks use a local directory walk. Remote-to-remote pairs
+        # are valid; they need a separate remote inventory check.
         return {
             "scanned": 0,
             "suspect_count": 0,
@@ -583,6 +587,16 @@ def scan_suspect_extensions(
             "blocked": False,
             "truncated": False,
             "skipped": True,
+        }
+    if not cleaned_source:
+        return {
+            "scanned": 0,
+            "suspect_count": 0,
+            "suspect_files": [],
+            "blocked": True,
+            "truncated": False,
+            "skipped": True,
+            "error": "Lokale Quelle für Ransomware-Prüfung fehlt",
         }
     root = Path(cleaned_source)
     if root.is_symlink() or not root.is_dir():
@@ -590,51 +604,33 @@ def scan_suspect_extensions(
             "scanned": 0,
             "suspect_count": 0,
             "suspect_files": [],
-            "blocked": False,
+            "blocked": True,
             "truncated": False,
             "skipped": True,
+            "error": "Lokale Quelle für Ransomware-Prüfung ist nicht lesbar",
         }
 
     normalized_exts = tuple(_normalize_extensions(suspect_extensions))
     ignore_set = {str(item) for item in ignore_dirs if str(item)}
     threshold = max(1, int(max_suspect_files))
     scanned = 0
-    cached_dirs = 0
     matches: list[str] = []
     truncated = False
+    errors: list[str] = []
+
+    def on_walk_error(exc: OSError) -> None:
+        errors.append(str(exc)[:300])
 
     try:
         for current, directories, filenames in bounded_walk(
-            root, max_entries=max(1, int(max_scan_entries))
+            root, max_entries=max(1, int(max_scan_entries)), onerror=on_walk_error
         ):
-            directories[:] = [d for d in directories if d not in ignore_set]
+            # Only these top-level subtrees are excluded from the rclone source.
+            # A nested directory with the same name is still backed up.
+            if current == root:
+                directories[:] = [d for d in directories if d not in ignore_set]
             directories.sort()
             filenames.sort()
-            cache_key = (str(current), normalized_exts)
-            dir_mtime_ns = 0
-            try:
-                dir_mtime_ns = current.stat().st_mtime_ns
-            except OSError:
-                dir_mtime_ns = 0
-            file_count = len(filenames)
-            first_name = filenames[0] if filenames else ""
-            last_name = filenames[-1] if filenames else ""
-            cached = _DIR_WATERMARK_CACHE.get(cache_key)
-            if (
-                file_count >= 32
-                and dir_mtime_ns > 0
-                and cached is not None
-                and cached[0] == dir_mtime_ns
-                and cached[1] == file_count
-                and cached[2] == first_name
-                and cached[3] == last_name
-            ):
-                scanned += file_count
-                cached_dirs += 1
-                matches.extend(cached[4])
-                continue
-
-            dir_matches: list[str] = []
             for filename in filenames:
                 scanned += 1
                 lower_name = filename.lower()
@@ -643,28 +639,18 @@ def scan_suspect_extensions(
                         rel_path = (current / filename).relative_to(root).as_posix()
                     except ValueError:
                         rel_path = filename
-                    dir_matches.append(rel_path)
-            matches.extend(dir_matches)
-            if file_count >= 32 and dir_mtime_ns > 0:
-                if len(_DIR_WATERMARK_CACHE) > 4096:
-                    _DIR_WATERMARK_CACHE.clear()
-                _DIR_WATERMARK_CACHE[cache_key] = (
-                    dir_mtime_ns,
-                    file_count,
-                    first_name,
-                    last_name,
-                    dir_matches,
-                )
+                    matches.append(rel_path)
     except WalkLimitError:
         truncated = True
 
     return {
         "scanned": scanned,
-        "cached_dirs": cached_dirs,
+        "cached_dirs": 0,
         "suspect_count": len(matches),
         "suspect_files": matches[:50],
-        "blocked": len(matches) >= threshold,
+        "blocked": len(matches) >= threshold or truncated or bool(errors),
         "truncated": truncated,
+        "error": errors[0] if errors else None,
     }
 
 
@@ -716,6 +702,7 @@ def preflight_ransomware_guard(
             source,
             suspect_extensions=settings["suspect_extensions"],
             max_suspect_files=settings["max_suspect_files"],
+            max_scan_entries=settings["max_scan_entries"],
         )
     else:
         extension_scan = {
@@ -738,14 +725,22 @@ def preflight_ransomware_guard(
                 or "Canary-Datei fehlt oder wurde unerwartet verändert"
             )
         else:
-            reason = "suspect_extensions"
-            sample = ", ".join(extension_scan.get("suspect_files", [])[:3])
-            count = int(extension_scan.get("suspect_count") or 0)
-            message = (
-                f"Verdächtige Ransomware-Dateiendungen erkannt ({count} Datei(en): {sample})"
-                if sample
-                else f"Verdächtige Ransomware-Dateiendungen erkannt ({count} Datei(en))"
-            )
+            if (
+                extension_scan.get("truncated")
+                or extension_scan.get("error")
+                or extension_scan.get("skipped")
+            ):
+                reason = "extension_scan_incomplete"
+                message = "Ransomware-Prüfung konnte die lokale Quelle nicht vollständig lesen"
+            else:
+                reason = "suspect_extensions"
+                sample = ", ".join(extension_scan.get("suspect_files", [])[:3])
+                count = int(extension_scan.get("suspect_count") or 0)
+                message = (
+                    f"Verdächtige Ransomware-Dateiendungen erkannt ({count} Datei(en): {sample})"
+                    if sample
+                    else f"Verdächtige Ransomware-Dateiendungen erkannt ({count} Datei(en))"
+                )
 
         quarantine = _quarantine_pair(
             database,

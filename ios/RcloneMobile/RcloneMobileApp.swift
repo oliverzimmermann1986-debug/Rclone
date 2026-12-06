@@ -42,23 +42,39 @@ struct PendingAppNavigation: Equatable {
 struct RcloneMobileApp: App {
     @UIApplicationDelegateAdaptor(PushNotificationCoordinator.self) private var pushDelegate
     @StateObject private var model = AppModel()
+    @StateObject private var albumBackup = AlbumBackupModel()
+
+    init() {
+        SicherpfadGlassAppearance.configure()
+    }
 
     var body: some Scene {
         WindowGroup {
             AppRootView(pushCoordinator: pushDelegate)
                 .environmentObject(model)
+                .environmentObject(albumBackup)
                 .tint(.green)
-                .task { await model.restoreSession() }
+                .task {
+                    await model.restoreSession()
+                    await VaultFilesLocation.retryPendingRemovals()
+                }
         }
     }
 }
 private struct AppRootView: View {
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var albumBackup: AlbumBackupModel
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("pushPrimerDecision") private var pushPrimerDecision = "notAsked"
     @State private var showPushPrimer = false
     @State private var pendingNavigation = PendingAppNavigation()
     let pushCoordinator: PushNotificationCoordinator
+
+    private var foregroundAlbum: AlbumBackupPlan? {
+        guard scenePhase == .active else { return nil }
+        return albumBackup.activePlan(for: model)
+    }
 
     var body: some View {
         Group {
@@ -89,6 +105,9 @@ private struct AppRootView: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.32), value: model.phase)
+        .task(id: foregroundAlbum) {
+            if let plan = foregroundAlbum { await albumBackup.run(plan, model: model) }
+        }
         .task(id: model.phase) {
             guard model.phase == .signedIn else {
                 if model.phase == .signedOut {
@@ -184,13 +203,19 @@ private struct LaunchStatusView: View {
 
     var body: some View {
         ZStack {
-            Color(.systemGroupedBackground).ignoresSafeArea()
+            SicherpfadGlassBackdrop()
             VStack(spacing: 16) {
                 Image("SicherpfadMark")
-                    .resizable().scaledToFit().frame(width: 64, height: 64)
-                    .clipShape(RoundedRectangle(cornerRadius: 15))
+                    .resizable().scaledToFit().frame(width: 68, height: 68)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.45), lineWidth: 1)
+                    }
+                    .shadow(color: SicherpfadGlassPalette.emerald.opacity(0.42), radius: 16, y: 6)
                     .accessibilityHidden(true)
                 ProgressView()
+                    .tint(SicherpfadGlassPalette.emerald)
                 Text("Verbindung wird geprüft …")
                     .font(.headline)
                 if !model.serverAddress.isEmpty {
@@ -206,22 +231,28 @@ private struct LaunchStatusView: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
-                    HStack {
+                    HStack(spacing: 12) {
                         Button("Abbrechen", role: .cancel) {
                             model.cancelSessionRestore()
                         }
-                        .buttonStyle(.bordered)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .buttonStyle(SicherpfadGlassSecondaryButtonStyle(cornerRadius: 12))
                         .accessibilityIdentifier("cancelSessionRestoreButton")
                         Button("Server ändern") {
                             model.changeServerDuringRestore()
                         }
-                        .buttonStyle(.borderedProminent)
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                        .buttonStyle(SicherpfadGlassProminentButtonStyle(cornerRadius: 12))
                         .accessibilityIdentifier("changeServerButton")
                     }
                 }
             }
             .frame(maxWidth: 420)
-            .padding(24)
+            .padding(28)
+            .sicherpfadGlassCard(cornerRadius: 28, accent: SicherpfadGlassPalette.emerald, prominent: true)
+            .padding(.horizontal, 24)
         }
         .task {
             if reduceMotion {

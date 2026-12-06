@@ -376,6 +376,47 @@ def test_backup_dir_rejects_traversal(tmp_path: Path):
     assert any("'..'" in error for error in excinfo.value.errors)
 
 
+def test_global_backup_dir_is_checked_against_each_pair(tmp_path: Path):
+    cfg = _base(tmp_path)
+    cfg["backup"]["backup_dir"] = "WASABI:media-bk/.versions/{date}"
+    cfg["backup"]["pairs"] = [_pair(tmp_path)]
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        validate_config(cfg)
+    assert any(
+        "backup_dir" in error and "überlappen" in error
+        for error in excinfo.value.errors
+    )
+
+
+def test_global_remote_backup_dir_rejects_parent_segments(tmp_path: Path):
+    cfg = _base(tmp_path)
+    cfg["backup"]["backup_dir"] = "wasabi:../elsewhere/{date}"
+
+    with pytest.raises(ConfigValidationError) as excinfo:
+        validate_config(cfg)
+    assert any(
+        "backup.backup_dir" in error and "'..'" in error
+        for error in excinfo.value.errors
+    )
+
+
+def test_ransomware_scan_limit_can_be_raised_globally_or_per_pair(tmp_path: Path):
+    cfg = _base(tmp_path)
+    cfg["backup"]["ransomware_guard"] = {"max_scan_entries": 250_000}
+    cfg["backup"]["pairs"] = [_pair(tmp_path, ransomware_guard={"enabled": True})]
+
+    clean, _ = validate_config(cfg)
+    assert clean["backup"]["ransomware_guard"]["max_scan_entries"] == 250_000
+    assert "max_scan_entries" not in clean["backup"]["pairs"][0]["ransomware_guard"]
+
+    cfg["backup"]["pairs"][0]["ransomware_guard"]["max_scan_entries"] = 500_000
+    clean, _ = validate_config(cfg)
+    assert (
+        clean["backup"]["pairs"][0]["ransomware_guard"]["max_scan_entries"] == 500_000
+    )
+
+
 def test_relative_backup_dir_on_destructive_pair_warns(tmp_path: Path):
     cfg = _base(tmp_path)
     cfg["backup"]["pairs"] = [_pair(tmp_path, backup_dir=".versions/{date}")]

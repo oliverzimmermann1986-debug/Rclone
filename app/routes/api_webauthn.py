@@ -339,10 +339,16 @@ def create_native_registration_ticket(
 @router.post("/api/webauthn/native/registration/options")
 def begin_native_registration(body: NativeRegistrationOptionsRequest):
     token_hash = hashlib.sha256(body.token.encode("ascii", errors="ignore")).hexdigest()
+    verifier_hash = _pkce_challenge(body.verifier)
+    if not get_db().native_webauthn_registration_pending(token_hash, verifier_hash):
+        raise HTTPException(
+            status_code=401,
+            detail="Die Freigabe ist abgelaufen oder ungültig. Starte die Passkey-Erstellung erneut in der App.",
+        )
     with account_generation_guard() as generation:
         ticket = get_db().native_webauthn_registration_consume(
             token_hash,
-            _pkce_challenge(body.verifier),
+            verifier_hash,
             account_generation=generation,
         )
     if not ticket:

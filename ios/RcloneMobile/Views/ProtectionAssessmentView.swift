@@ -32,8 +32,9 @@ struct ProtectionAssessment {
         }.count
         let freshPoints = Self.weighted(freshCount, of: enabled, maximum: 25)
 
-        let passedRestores = storage?.pairs.filter { $0.restoreEvidence?.isCurrent == true }.count ?? 0
-        let restorePoints = Self.weighted(passedRestores, of: total, maximum: 30)
+        let enabledStorage = (storage?.pairs ?? []).filter(\.enabled)
+        let passedRestores = enabledStorage.filter { $0.restoreEvidence?.isCurrent == true }.count
+        let restorePoints = Self.weighted(passedRestores, of: enabled, maximum: 30)
 
         let enabledPairs = config?.backup.pairs.filter { $0.enabled } ?? []
         let shieldUnits = enabledPairs.reduce(0.0) { partial, pair in

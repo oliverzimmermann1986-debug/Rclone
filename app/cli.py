@@ -11,6 +11,7 @@ import stat
 import sys
 import tempfile
 import time
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -297,19 +298,47 @@ def cmd_restore_config_backup(args) -> int:
     return 0
 
 
+def _read_bootstrap_passphrase(
+    fd: int | None, prompt: str, *, confirm: bool = False
+) -> str:
+    if fd is None:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            try:
+                passphrase = getpass.getpass(prompt)
+                if confirm and passphrase != getpass.getpass(
+                    "Passphrase wiederholen: "
+                ):
+                    raise ValueError("Passphrasen stimmen nicht überein")
+            except (getpass.GetPassWarning, EOFError) as exc:
+                raise ValueError(
+                    "Verdeckte Eingabe nicht verfügbar. Verwende --passphrase-fd."
+                ) from exc
+        return passphrase
+
+    with os.fdopen(os.dup(fd), "rb") as source:
+        raw = source.readline(4099).removesuffix(b"\n").removesuffix(b"\r")
+    if not 1 <= len(raw) <= 4096:
+        raise ValueError(
+            "Der Dateideskriptor muss eine Passphrase von bis zu 4096 Bytes liefern."
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError(
+            "Die Passphrase muss als UTF-8 gelesen werden können."
+        ) from exc
+
+
 def cmd_bootstrap_export(args) -> int:
     from .bootstrap_export import create_encrypted_bootstrap_bundle
 
-    passphrase = args.passphrase
-    if not passphrase:
-        passphrase = getpass.getpass(
-            "Passphrase für Bootstrap-Export (min. 12 Zeichen): "
-        )
-        confirm = getpass.getpass("Passphrase wiederholen: ")
-        if passphrase != confirm:
-            print("✗ Passphrasen stimmen nicht überein")
-            return 1
     try:
+        passphrase = _read_bootstrap_passphrase(
+            args.passphrase_fd,
+            "Passphrase für Bootstrap-Export (min. 12 Zeichen): ",
+            confirm=True,
+        )
         envelope = create_encrypted_bootstrap_bundle(
             get_config().snapshot(),
             passphrase=passphrase,
@@ -359,8 +388,10 @@ def cmd_bootstrap_restore(args) -> int:
     if not args.yes:
         print("Abbruch: --yes ist für die Bootstrap-Wiederherstellung erforderlich.")
         return 1
-    passphrase = args.passphrase or getpass.getpass("Passphrase des Bootstrap-Pakets: ")
     try:
+        passphrase = _read_bootstrap_passphrase(
+            args.passphrase_fd, "Passphrase des Bootstrap-Pakets: "
+        )
         envelope = json.loads(bundle_path.read_text(encoding="utf-8"))
         bundle = decrypt_bootstrap_bundle(envelope, passphrase=passphrase)
         restored_cfg = dict(bundle.get("config") or {})
@@ -454,9 +485,14 @@ def build_parser() -> argparse.ArgumentParser:
     command = sub.add_parser(
         "bootstrap-export",
         help="Verschlüsseltes Disaster-Recovery-Bootstrap-Paket exportieren",
+        allow_abbrev=False,
     )
     command.add_argument("output", help="Zieldatei (.enc.json)")
-    command.add_argument("--passphrase", help="Passphrase (min. 12 Zeichen)")
+    command.add_argument(
+        "--passphrase-fd",
+        type=int,
+        help="Passphrase als UTF-8-Zeile über einen Dateideskriptor einlesen",
+    )
     command.add_argument(
         "--include-secrets",
         action="store_true",
@@ -472,9 +508,14 @@ def build_parser() -> argparse.ArgumentParser:
     command = sub.add_parser(
         "bootstrap-restore",
         help="Verschlüsseltes Disaster-Recovery-Bootstrap-Paket wiederherstellen",
+        allow_abbrev=False,
     )
     command.add_argument("bundle", help="Quelldatei (.enc.json)")
-    command.add_argument("--passphrase", help="Passphrase")
+    command.add_argument(
+        "--passphrase-fd",
+        type=int,
+        help="Passphrase als UTF-8-Zeile über einen Dateideskriptor einlesen",
+    )
     command.add_argument(
         "--restore-rclone-conf",
         action="store_true",
@@ -500,7 +541,15 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    if arguments and arguments[0] in {"bootstrap-export", "bootstrap-restore"}:
+        if any(arg.split("=", 1)[0] == "--passphrase" for arg in arguments[1:]):
+            print(
+                "Passphrasen verdeckt eingeben oder über --passphrase-fd einlesen.",
+                file=sys.stderr,
+            )
+            return 2
+    args = build_parser().parse_args(arguments)
     return int(args.func(args))
 
 

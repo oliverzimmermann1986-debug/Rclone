@@ -105,6 +105,18 @@ def session_max_age() -> int:
     )
 
 
+def session_idle_timeout() -> int:
+    raw = get_config().get("web", "session_idle_timeout_seconds", default=0)
+    if raw in (None, "", 0, "0", False):
+        return 0
+    return _bounded_int(
+        raw,
+        default=0,
+        minimum=300,
+        maximum=30 * 24 * 3600,
+    )
+
+
 def _serializer() -> URLSafeTimedSerializer:
     cfg = get_config()
     secret = str(cfg.get("web", "secret_key", default="") or "")
@@ -620,10 +632,247 @@ def verify_password(username: str, password: str) -> bool:
     return verify_password_with_generation(username, password) is not None
 
 
-def create_session(username: str) -> str:
-    return _serializer().dumps(
-        {"u": username, "v": _session_version(), "n": secrets.token_hex(8)}
+_ACTIVE_SESSIONS_KEY = "active_sessions"
+_MAX_ACTIVE_SESSIONS = 64
+_SESSION_TOUCH_INTERVAL = 60
+
+
+def _device_label_from_request(request: Request | None, label: str = "") -> str:
+    explicit = " ".join(str(label or "").split()).strip()
+    if explicit:
+        return explicit[:80]
+    if request is None:
+        return "Unbekanntes Gerät"
+    ua = str(request.headers.get("user-agent") or "").strip()
+    if not ua:
+        return "Unbekanntes Gerät"
+    lower = ua.lower()
+    if "sicherpfad" in lower or "rclonemobile" in lower or "cfnetwork" in lower:
+        return "Sicherpfad iOS-App"
+    browser = (
+        "Edge"
+        if "edg/" in lower
+        else "Firefox"
+        if "firefox/" in lower
+        else "Chrome"
+        if "chrome/" in lower or "crios/" in lower
+        else "Safari"
+        if "safari/" in lower
+        else "Browser"
     )
+    platform = (
+        "iPhone"
+        if "iphone" in lower
+        else "iPad"
+        if "ipad" in lower
+        else "Android"
+        if "android" in lower
+        else "Windows"
+        if "windows" in lower
+        else "macOS"
+        if "mac os" in lower or "macintosh" in lower
+        else "Linux"
+        if "linux" in lower
+        else ""
+    )
+    return f"{browser} ({platform})" if platform else browser
+
+
+def _normalize_sessions_state(raw: Any, now: float, max_age: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        return {"active": {}, "revoked": {}}
+    active_raw = raw.get("active") if isinstance(raw.get("active"), dict) else {}
+    revoked_raw = raw.get("revoked") if isinstance(raw.get("revoked"), dict) else {}
+    min_created = now - max_age
+    active = {
+        str(k): v
+        for k, v in active_raw.items()
+        if isinstance(v, dict) and float(v.get("created_at") or 0) >= min_created
+    }
+    revoked = {
+        str(k): float(v)
+        for k, v in revoked_raw.items()
+        if isinstance(v, (int, float)) and float(v) >= min_created
+    }
+    if len(active) > _MAX_ACTIVE_SESSIONS:
+        ordered = sorted(
+            active.items(),
+            key=lambda item: float(item[1].get("last_seen") or 0),
+            reverse=True,
+        )
+        active = dict(ordered[:_MAX_ACTIVE_SESSIONS])
+    if len(revoked) > _MAX_ACTIVE_SESSIONS * 2:
+        ordered_rev = sorted(revoked.items(), key=lambda item: item[1], reverse=True)
+        revoked = dict(ordered_rev[: _MAX_ACTIVE_SESSIONS * 2])
+    return {"active": active, "revoked": revoked}
+
+
+def create_session(
+    username: str,
+    *,
+    request: Request | None = None,
+    label: str = "",
+) -> str:
+    version = _session_version()
+    sid = secrets.token_hex(12)
+    now = time.time()
+    max_age = session_max_age()
+    record = {
+        "sid": sid,
+        "user": username,
+        "version": version,
+        "created_at": now,
+        "last_seen": now,
+        "ip": client_host(request) if request is not None else "",
+        "device": _device_label_from_request(request, label),
+    }
+    try:
+        database = get_db()
+
+        def _register(raw: Any) -> dict[str, Any]:
+            state = _normalize_sessions_state(raw, now, max_age)
+            state["active"][sid] = record
+            state["revoked"].pop(sid, None)
+            return state
+
+        database.runtime_update(_ACTIVE_SESSIONS_KEY, _register, default={})
+    except Exception:
+        pass
+    return _serializer().dumps(
+        {"u": username, "v": version, "n": secrets.token_hex(8), "sid": sid}
+    )
+
+
+def session_id_from_token(token: str) -> str | None:
+    if not token:
+        return None
+    try:
+        data = _serializer().loads(token, max_age=session_max_age())
+        sid = str(data.get("sid") or "").strip()
+        return sid or None
+    except Exception:
+        return None
+
+
+def _check_and_touch_session(sid: str, now: float) -> bool:
+    """Return False if ``sid`` is explicitly revoked or idle-expired."""
+    max_age = session_max_age()
+    idle_limit = session_idle_timeout()
+    try:
+        database = get_db()
+        raw = database.runtime_get(_ACTIVE_SESSIONS_KEY, {})
+    except Exception:
+        return True
+    if not isinstance(raw, dict):
+        return True
+    revoked = raw.get("revoked")
+    if isinstance(revoked, dict) and sid in revoked:
+        return False
+    active = raw.get("active")
+    entry = active.get(sid) if isinstance(active, dict) else None
+    if not isinstance(entry, dict):
+        return True
+    last_seen = float(entry.get("last_seen") or entry.get("created_at") or now)
+    if idle_limit > 0 and (now - last_seen) > idle_limit:
+        try:
+
+            def _expire(cur: Any) -> dict[str, Any]:
+                state = _normalize_sessions_state(cur, now, max_age)
+                state["active"].pop(sid, None)
+                state["revoked"][sid] = now
+                return state
+
+            database.runtime_update(_ACTIVE_SESSIONS_KEY, _expire, default={})
+        except Exception:
+            pass
+        return False
+    if (now - last_seen) >= _SESSION_TOUCH_INTERVAL:
+        try:
+
+            def _touch(cur: Any) -> dict[str, Any]:
+                state = _normalize_sessions_state(cur, now, max_age)
+                if sid in state["active"]:
+                    state["active"][sid]["last_seen"] = now
+                return state
+
+            database.runtime_update(_ACTIVE_SESSIONS_KEY, _touch, default={})
+        except Exception:
+            pass
+    return True
+
+
+def list_active_sessions(current_token: str = "") -> list[dict[str, Any]]:
+    now = time.time()
+    max_age = session_max_age()
+    idle_limit = session_idle_timeout()
+    current_sid = session_id_from_token(current_token) if current_token else None
+    version = _session_version()
+    try:
+        raw = get_db().runtime_get(_ACTIVE_SESSIONS_KEY, {})
+    except Exception:
+        return []
+    state = _normalize_sessions_state(raw, now, max_age)
+    items: list[dict[str, Any]] = []
+    for sid, entry in state["active"].items():
+        if int(entry.get("version") or 0) != version:
+            continue
+        last_seen = float(entry.get("last_seen") or entry.get("created_at") or 0)
+        if idle_limit > 0 and (now - last_seen) > idle_limit:
+            continue
+        items.append(
+            {
+                "sid": sid,
+                "device": str(entry.get("device") or "Unbekanntes Gerät"),
+                "ip": str(entry.get("ip") or ""),
+                "created_at": float(entry.get("created_at") or 0),
+                "last_seen": last_seen,
+                "current": bool(
+                    current_sid and secrets.compare_digest(sid, current_sid)
+                ),
+            }
+        )
+    items.sort(key=lambda item: (not item["current"], -item["last_seen"]))
+    return items
+
+
+def revoke_session(sid: str) -> bool:
+    clean = str(sid or "").strip()
+    if not clean or len(clean) > 64:
+        return False
+    now = time.time()
+    max_age = session_max_age()
+    found = {"ok": False}
+
+    def _revoke(raw: Any) -> dict[str, Any]:
+        state = _normalize_sessions_state(raw, now, max_age)
+        if clean in state["active"]:
+            state["active"].pop(clean, None)
+            found["ok"] = True
+        state["revoked"][clean] = now
+        return state
+
+    get_db().runtime_update(_ACTIVE_SESSIONS_KEY, _revoke, default={})
+    return found["ok"]
+
+
+def revoke_other_sessions(current_token: str) -> int:
+    current_sid = session_id_from_token(current_token)
+    now = time.time()
+    max_age = session_max_age()
+    count = {"removed": 0}
+
+    def _revoke_others(raw: Any) -> dict[str, Any]:
+        state = _normalize_sessions_state(raw, now, max_age)
+        for sid in list(state["active"].keys()):
+            if current_sid and secrets.compare_digest(sid, current_sid):
+                continue
+            state["active"].pop(sid, None)
+            state["revoked"][sid] = now
+            count["removed"] += 1
+        return state
+
+    get_db().runtime_update(_ACTIVE_SESSIONS_KEY, _revoke_others, default={})
+    return count["removed"]
 
 
 def session_user(token: str) -> Optional[str]:
@@ -640,6 +889,9 @@ def session_user(token: str) -> Optional[str]:
         if not user or not _constant_time_text_equal(
             user.casefold(), configured.casefold()
         ):
+            return None
+        sid = str(data.get("sid") or "").strip()
+        if sid and not _check_and_touch_session(sid, time.time()):
             return None
         return user
     except (BadSignature, SignatureExpired, ValueError, TypeError):

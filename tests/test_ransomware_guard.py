@@ -61,6 +61,7 @@ def test_ransomware_settings_defaults_and_overrides():
             "enabled": True,
             "suspect_extensions": ["LOCKED", ". custom "],
             "max_suspect_files": 5,
+            "max_scan_entries": 100_000,
             "auto_lockdown": False,
         }
     }
@@ -70,6 +71,7 @@ def test_ransomware_settings_defaults_and_overrides():
         "canary_sha256": " ABCDEF ",
         "ransomware_guard": {
             "max_suspect_files": 99_999,
+            "max_scan_entries": 20_000_000,
             "auto_lockdown": True,
         },
     }
@@ -77,6 +79,7 @@ def test_ransomware_settings_defaults_and_overrides():
     assert settings["enabled"] is True
     assert settings["suspect_extensions"] == [".locked", ".custom"]
     assert settings["max_suspect_files"] == 10_000
+    assert settings["max_scan_entries"] == 10_000_000
     assert settings["auto_lockdown"] is True
     assert settings["canary_file"] == ".my-canary"
     assert settings["canary_sha256"] == "abcdef"
@@ -172,6 +175,12 @@ def test_preflight_blocks_on_tampered_canary(tmp_path):
     assert protection.has_quarantine(database, pair) is True
 
 
+def test_remote_source_is_not_mistaken_for_a_missing_local_directory():
+    scan = ransomware_guard.scan_suspect_extensions("cloud:source")
+    assert scan["skipped"] is True
+    assert scan["blocked"] is False
+
+
 def test_scan_suspect_extensions_and_ignored_dirs(tmp_path):
     source_dir = tmp_path / "source"
     source_dir.mkdir()
@@ -179,24 +188,68 @@ def test_scan_suspect_extensions_and_ignored_dirs(tmp_path):
     (source_dir / "sub").mkdir()
     (source_dir / "sub" / "victim.pdf.LOCKED").write_text("bad", encoding="utf-8")
 
-    # Ignored internal directories must not trigger false positives
+    # Only the root-level directories excluded from the backup are ignored.
     versions_dir = source_dir / ".rclone-versions"
     versions_dir.mkdir()
     (versions_dir / "old.locked").write_text("ignored", encoding="utf-8")
     sqlite_dir = source_dir / ".sicherpfad-sqlite"
     sqlite_dir.mkdir()
-    (sqlite_dir / "snap.enc").write_text("ignored", encoding="utf-8")
+    (sqlite_dir / "snap.db").write_text("snapshot", encoding="utf-8")
 
     scan = ransomware_guard.scan_suspect_extensions(
         str(source_dir),
         suspect_extensions=ransomware_guard.DEFAULT_SUSPECT_EXTENSIONS,
         max_suspect_files=1,
     )
-    assert scan["scanned"] == 2
+    assert scan["scanned"] == 3
     assert scan["suspect_count"] == 1
     assert scan["suspect_files"] == ["sub/victim.pdf.LOCKED"]
     assert scan["blocked"] is True
     assert scan["truncated"] is False
+
+
+def test_nested_reserved_names_and_sqlite_snapshots_are_scanned(tmp_path):
+    source = tmp_path / "source"
+    for relative in (
+        "project/.rclone-versions/encrypted.locked",
+        "project/.zfs/encrypted.enc",
+        ".sicherpfad-sqlite/encrypted.crypt",
+    ):
+        target = source / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("encrypted", encoding="utf-8")
+
+    result = ransomware_guard.scan_suspect_extensions(str(source))
+    assert result["blocked"] is True
+    assert set(result["suspect_files"]) == {
+        "project/.rclone-versions/encrypted.locked",
+        "project/.zfs/encrypted.enc",
+        ".sicherpfad-sqlite/encrypted.crypt",
+    }
+
+
+def test_incomplete_extension_scan_blocks_and_quarantines(tmp_path, monkeypatch):
+    database = Database(tmp_path / "guard.db")
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "one.txt").write_text("one", encoding="utf-8")
+    (source / "two.txt").write_text("two", encoding="utf-8")
+    result = ransomware_guard.scan_suspect_extensions(str(source), max_scan_entries=1)
+    assert result["truncated"] is True
+    assert result["blocked"] is True
+
+    monkeypatch.setattr(
+        ransomware_guard,
+        "scan_suspect_extensions",
+        lambda *_args, **_kwargs: result,
+    )
+    pair = _make_pair(source)
+    finding = ransomware_guard.preflight_ransomware_guard(
+        database, pair=pair, backup={}, source=str(source)
+    )
+    assert finding["blocked"] is True
+    assert finding["reason"] == "extension_scan_incomplete"
+    assert protection.has_quarantine(database, pair)
 
 
 def test_preflight_quarantines_and_triggers_auto_lockdown(tmp_path, monkeypatch):

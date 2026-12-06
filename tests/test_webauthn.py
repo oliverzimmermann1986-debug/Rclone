@@ -140,6 +140,9 @@ def test_native_registration_ticket_is_bound_and_single_use(tmp_path: Path):
         account_generation=generation,
     )
 
+    assert database.native_webauthn_registration_pending(token_hash, verifier_hash)
+    assert not database.native_webauthn_registration_pending(token_hash, "wrong")
+
     assert (
         database.native_webauthn_registration_consume(
             token_hash, "wrong", account_generation=generation
@@ -160,6 +163,7 @@ def test_native_registration_ticket_is_bound_and_single_use(tmp_path: Path):
         )
         is None
     )
+    assert not database.native_webauthn_registration_pending(token_hash, verifier_hash)
 
 
 def test_option_generation_uses_rp_and_separates_authenticator_types(

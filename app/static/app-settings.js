@@ -32,6 +32,7 @@ export const settingsMethods = {
     result.web.local_browse_roots ||= ['/mnt', '/media', '/srv', '/opt/rclone-sync/data'];
     result.web.secure_cookie ??= 'auto';
     result.web.session_max_age_seconds ??= 604800;
+    result.web.session_idle_timeout_seconds ??= 0;
     result.web.hsts_seconds ??= 0;
     result.backup ||= {};
     result.backup.pairs ||= [];
@@ -413,7 +414,23 @@ export const settingsMethods = {
     this.pending.filter = true;
     const savedContent = this.filterFile.content;
     try {
-      const result = await this.api('PUT', '/api/config/filter-file', { content: savedContent, revision: this.filterFile.revision });
+      const payload = { content: savedContent, revision: this.filterFile.revision };
+      let result = await this.api('PUT', '/api/config/filter-file', payload, { captureError: true, silent: true });
+      if (result?.__error && result.status === 403) {
+        result = await this.withCurrentPassword(
+          this.errorText(result),
+          (currentPassword) => this.api(
+            'PUT',
+            '/api/config/filter-file',
+            { ...payload, current_password: currentPassword },
+            { captureError: true, silent: true },
+          ),
+        );
+      }
+      if (result?.__error) {
+        this.showToast(this.errorText(result), 'err');
+        return false;
+      }
       if (result?.ok) {
         this.filterFile.revision = result.revision || this.filterFile.revision;
         this.filterFile.dirty = this.filterFile.content !== savedContent;
@@ -624,5 +641,48 @@ export const settingsMethods = {
     this.filterTester.results = result.results || [];
     this.filterTester.parseErrors = result.parse_errors || [];
     this.filterTester.signature = signature;
+  },
+
+  async loadSessions() {
+    if (this.sessions.loading) return;
+    this.sessions.loading = true;
+    this.sessions.error = '';
+    try {
+      const result = await this.api('GET', '/api/sessions', undefined, {
+        silent: true,
+        captureError: true,
+        requestKey: 'active-sessions',
+      });
+      if (this.isStale(result)) return;
+      if (result && !result.__error) {
+        this.sessions.items = result.sessions || [];
+        this.sessions.idleTimeout = result.idle_timeout_seconds || 0;
+      } else {
+        this.sessions.error = this.errorText(result);
+      }
+    } finally {
+      this.sessions.loading = false;
+    }
+  },
+
+  async revokeDeviceSession(sid) {
+    if (!sid) return;
+    const result = await this.api('DELETE', `/api/sessions/${encodeURIComponent(sid)}`);
+    if (result && !result.__error) {
+      this.showToast('Gerätesitzung abgemeldet');
+      await this.loadSessions();
+    }
+  },
+
+  async revokeOtherSessions() {
+    if (!(await this.requestConfirmation(
+      'Alle anderen angemeldeten Geräte sofort abmelden? Deine aktuelle Sitzung bleibt aktiv.',
+      { title: 'Andere Geräte abmelden', confirmLabel: 'Andere Geräte abmelden' },
+    ))) return;
+    const result = await this.api('POST', '/api/sessions/revoke-others');
+    if (result && !result.__error) {
+      this.showToast(`${result.revoked_count ?? 0} andere Sitzung(en) abgemeldet`);
+      await this.loadSessions();
+    }
   },
 };

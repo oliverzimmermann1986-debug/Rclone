@@ -8,11 +8,87 @@ struct OverviewResponse: Decodable {
     let pairs: PairSummary
     let jobs: JobOverview
     let alerts: [SystemAlert]
+    let securityWarnings: [String]
     let generatedAt: Double
 
     enum CodingKeys: String, CodingKey {
         case app, system, services, pairs, jobs, alerts
+        case securityWarnings = "security_warnings"
         case generatedAt = "generated_at"
+    }
+
+    init(
+        app: AppInfo,
+        system: SystemSnapshot,
+        services: ServicesSnapshot,
+        pairs: PairSummary,
+        jobs: JobOverview,
+        alerts: [SystemAlert],
+        securityWarnings: [String] = [],
+        generatedAt: Double
+    ) {
+        self.app = app
+        self.system = system
+        self.services = services
+        self.pairs = pairs
+        self.jobs = jobs
+        self.alerts = alerts
+        self.securityWarnings = securityWarnings
+        self.generatedAt = generatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        app = try container.decode(AppInfo.self, forKey: .app)
+        system = try container.decode(SystemSnapshot.self, forKey: .system)
+        services = try container.decode(ServicesSnapshot.self, forKey: .services)
+        pairs = try container.decode(PairSummary.self, forKey: .pairs)
+        jobs = try container.decode(JobOverview.self, forKey: .jobs)
+        alerts = try container.decodeIfPresent([SystemAlert].self, forKey: .alerts) ?? []
+        securityWarnings = try container.decodeIfPresent([String].self, forKey: .securityWarnings) ?? []
+        generatedAt = try container.decode(Double.self, forKey: .generatedAt)
+    }
+}
+
+struct DeviceSession: Decodable, Identifiable, Equatable {
+    let sid: String
+    let device: String
+    let ip: String
+    let createdAt: Double
+    let lastSeen: Double
+    let current: Bool
+
+    var id: String { sid }
+
+    enum CodingKeys: String, CodingKey {
+        case sid, device, ip, current
+        case createdAt = "created_at"
+        case lastSeen = "last_seen"
+    }
+}
+
+struct DeviceSessionsResponse: Decodable {
+    let sessions: [DeviceSession]
+    let idleTimeoutSeconds: Int
+    let sessionMaxAgeSeconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case sessions
+        case idleTimeoutSeconds = "idle_timeout_seconds"
+        case sessionMaxAgeSeconds = "session_max_age_seconds"
+    }
+}
+
+struct SessionRevokeResponse: Decodable {
+    let revoked: Bool
+    let sid: String
+}
+
+struct SessionRevokeOthersResponse: Decodable {
+    let revokedCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case revokedCount = "revoked_count"
     }
 }
 
@@ -255,6 +331,7 @@ struct StorageMeasurementSummary: Decodable, Equatable {
 struct StoragePair: Decodable, Identifiable {
     var id: String { name }
     let name: String
+    let enabled: Bool
     let local: String
     let remote: String?
     let direction: String
@@ -268,7 +345,7 @@ struct StoragePair: Decodable, Identifiable {
     let restoreEvidence: RestoreEvidence?
 
     enum CodingKeys: String, CodingKey {
-        case name, local, remote, direction, source, target
+        case name, enabled, local, remote, direction, source, target
         case localDisk = "local_disk"
         case lastSync = "last_sync"
         case lastTransferred = "last_transferred"
@@ -283,6 +360,7 @@ extension StoragePair {
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         name = try values.decode(String.self, forKey: .name)
+        enabled = try values.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         local = try values.decode(String.self, forKey: .local)
         remote = try values.decodeIfPresent(String.self, forKey: .remote)
 
@@ -603,6 +681,13 @@ struct ConfigSnapshot: Codable {
             backup: backup.replacing(pairs: pairs, jobs: jobs),
             extraSections: extraSections
         )
+    }
+
+    var configuredUsername: String? {
+        guard let web = extraSections["web"], case let .object(fields) = web,
+              let raw = fields["username"], case let .string(username) = raw,
+              !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return username
     }
 
     var pbsConfiguration: PBSConfiguration {
@@ -1190,6 +1275,7 @@ struct JobRecord: Decodable, Identifiable {
     var summary: [String: JSONValue]? = nil
     var displayStatus: String? = nil
     var dryRun: Bool? = nil
+    var retryFailedPairs: [String]? = nil
     var isDryRun: Bool { dryRun == true || summary?["dry_run"] == .bool(true) }
     var effectiveStatus: String { displayStatus ?? status }
     let id: Int
@@ -1206,6 +1292,7 @@ struct JobRecord: Decodable, Identifiable {
         case id, kind, status, summary
         case displayStatus = "display_status"
         case dryRun = "dry_run"
+        case retryFailedPairs = "retry_failed_pairs"
         case startedAt = "started_at"
         case endedAt = "ended_at"
         case logFile = "log_file"
@@ -1430,11 +1517,13 @@ struct BrowseResponse: Decodable {
     let isRoot: Bool?
     let entries: [BrowseEntry]
     let truncated: Bool?
+    let searchQuery: String?
     let error: String?
 
     enum CodingKeys: String, CodingKey {
         case path, parent, entries, truncated, error
         case isRoot = "is_root"
+        case searchQuery = "search_query"
     }
 }
 
@@ -1600,6 +1689,12 @@ struct FilterFile: Decodable {
 struct FilterFileSaveRequest: Encodable {
     let content: String
     let revision: String
+    let currentPassword: String
+
+    enum CodingKeys: String, CodingKey {
+        case content, revision
+        case currentPassword = "current_password"
+    }
 }
 
 struct FilterFileSaveResponse: Decodable {

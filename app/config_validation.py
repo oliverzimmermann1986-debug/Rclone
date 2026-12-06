@@ -36,6 +36,7 @@ _KNOWN_WEB_KEYS = frozenset(
         "secret_key",
         "session_version",
         "session_max_age_seconds",
+        "session_idle_timeout_seconds",
         "allowed_hosts",
         "trusted_proxy_ips",
         "local_browse_roots",
@@ -176,6 +177,11 @@ def _clean_path(value: Any) -> str:
     return text
 
 
+def _has_parent_segment(value: str) -> bool:
+    # Split both remote-name separators and either local path separator.
+    return ".." in re.split(r"[:/\\]+", value.replace("{date}", "x"))
+
+
 def _is_remote(path: str) -> bool:
     return bool(
         path
@@ -207,8 +213,13 @@ def _paths_overlap(a: str, b: str) -> bool:
     if _is_remote(a) != _is_remote(b):
         return False
     if _is_remote(a):
-        aa = a.rstrip("/")
-        bb = b.rstrip("/")
+
+        def canonical_remote(value: str) -> str:
+            remote, _, path = normalize_remote_path(value).partition(":")
+            return f"{remote.casefold()}:{path}".rstrip("/")
+
+        aa = canonical_remote(a)
+        bb = canonical_remote(b)
         return aa == bb or aa.startswith(bb + "/") or bb.startswith(aa + "/")
     try:
         pa = Path(a).expanduser().resolve()
@@ -222,8 +233,11 @@ def _strict_path_ancestor(ancestor: str, child: str) -> bool:
     if not ancestor or not child or _is_remote(ancestor) != _is_remote(child):
         return False
     if _is_remote(ancestor):
-        base = ancestor.rstrip("/")
-        return child.rstrip("/") != base and child.startswith(
+        base_remote, _, base_path = normalize_remote_path(ancestor).partition(":")
+        leaf_remote, _, leaf_path = normalize_remote_path(child).partition(":")
+        base = f"{base_remote.casefold()}:{base_path}".rstrip("/")
+        leaf = f"{leaf_remote.casefold()}:{leaf_path}".rstrip("/")
+        return leaf != base and leaf.startswith(
             base + ("" if base.endswith(":") else "/")
         )
     try:
@@ -354,6 +368,19 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
             integer=True,
         )
     )
+    raw_idle = web.get("session_idle_timeout_seconds", 0)
+    if raw_idle in (None, "", 0, "0", False):
+        web["session_idle_timeout_seconds"] = 0
+    else:
+        web["session_idle_timeout_seconds"] = int(
+            _number(
+                raw_idle,
+                default=0,
+                minimum=300,
+                maximum=2_592_000,
+                integer=True,
+            )
+        )
     web["login_window_seconds"] = int(
         _number(
             web.get("login_window_seconds", 300),
@@ -780,6 +807,15 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                     integer=True,
                 )
             ),
+            "max_scan_entries": int(
+                _number(
+                    ransomware_guard.get("max_scan_entries", 50_000),
+                    default=50_000,
+                    minimum=1,
+                    maximum=10_000_000,
+                    integer=True,
+                )
+            ),
             "auto_lockdown": _boolean(
                 ransomware_guard.get("auto_lockdown", False), default=False
             ),
@@ -920,6 +956,16 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         )
     except (ValueError, UnsafeRcloneArgument) as exc:
         errors.append(f"backup.rclone_args {exc}")
+
+    for key in ("backup_dir", "backup_dir1", "backup_dir2"):
+        spec = str(backup.get(key) or "").strip()
+        if any(ch in spec for ch in ("\x00", "\r", "\n")):
+            errors.append(f"backup.{key} enthält unzulässige Zeichen")
+            spec = ""
+        elif _has_parent_segment(spec):
+            errors.append(f"backup.{key} darf kein '..' enthalten")
+            spec = ""
+        backup[key] = spec
 
     filter_file = str(backup.get("filter_file") or "").strip()
     if filter_file:
@@ -1104,6 +1150,16 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                         pg.get("auto_lockdown", False), default=False
                     ),
                 }
+                if "max_scan_entries" in pg:
+                    pair["ransomware_guard"]["max_scan_entries"] = int(
+                        _number(
+                            pg["max_scan_entries"],
+                            default=50_000,
+                            minimum=1,
+                            maximum=10_000_000,
+                            integer=True,
+                        )
+                    )
         if pair["zfs_snapshot"] and direction != "push":
             errors.append(f"{label}.zfs_snapshot ist nur bei direction: push möglich")
         try:
@@ -1167,14 +1223,15 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         # werden.
         destructive = mode == "sync" or direction == "bisync"
         for key in ("backup_dir", "backup_dir1", "backup_dir2"):
-            spec = str(pair.get(key) or "").strip()
+            pair_spec = str(pair.get(key) or "").strip()
+            spec = pair_spec or str(backup.get(key) or "")
             if not spec:
                 pair[key] = ""
                 continue
             if any(ch in spec for ch in ("\x00", "\r", "\n")):
                 errors.append(f"{label}.{key} enthält unzulässige Zeichen")
                 spec = ""
-            elif ".." in Path(spec.replace("{date}", "x")).parts:
+            elif _has_parent_segment(spec):
                 errors.append(f"{label}.{key} darf kein '..' enthalten")
                 spec = ""
             else:
@@ -1199,12 +1256,13 @@ def validate_config(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
                         "neben dem Ziel angeben, z. B. "
                         f"{(remote or 'ziel').rstrip('/')}-versions/{{date}}."
                     )
-            pair[key] = spec
+            pair[key] = spec if pair_spec else ""
         if (
             destructive
             and pair["enabled"]
             and not any(
-                pair.get(key) for key in ("backup_dir", "backup_dir1", "backup_dir2")
+                pair.get(key) or backup.get(key)
+                for key in ("backup_dir", "backup_dir1", "backup_dir2")
             )
         ):
             warnings.append(

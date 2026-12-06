@@ -1059,6 +1059,76 @@ def test_failed_definition_job_can_retry_only_against_same_revision(
     assert queued[0]["pairs_filter"] == ["Fotos"]
 
 
+@pytest.mark.parametrize("restriction", [None, "overlap", "excluded_paths"])
+def test_retry_failed_paths_preserves_the_full_definition_schedule_state(
+    tmp_path: Path, monkeypatch, restriction
+):
+    config, _ = validate_config(_config(tmp_path))
+    backup = config["backup"]
+    definition = backup["jobs"][0]
+    definition["data_path_ids"] = [pair["id"] for pair in backup["pairs"]]
+    if restriction == "overlap":
+        backup["pairs"][1]["remote"] = "cloud:/photos/subdirectory"
+    database = Database(tmp_path / "retry.db")
+    job_id = database.job_start(
+        "backup", definition_id=definition["id"], config_revision="rev"
+    )
+    failure = {"name": "Dokumente", "ok": False}
+    if restriction == "excluded_paths":
+        failure["excluded_paths"] = ["excluded.txt"]
+    database.job_finish(
+        job_id, "error", {"pairs": [{"name": "Fotos", "ok": True}, failure]}
+    )
+
+    class Store:
+        def snapshot_with_revision(self):
+            return config, "rev"
+
+    created = []
+
+    def reserve(kind, **kwargs):
+        new_id = database.job_start(kind, **kwargs)
+        created.append(new_id)
+        return new_id, object()
+
+    def start(_worker, *, job_id, args, **kwargs):
+        try:
+            assert args[2] == ["Dokumente"]
+            metadata = args[-1]
+            assert metadata["definition_id"] is None
+            assert metadata["_partial_retry"]["of_job_id"] != job_id
+            database.job_finish(
+                job_id, "ok", {"pairs": [{"name": "Dokumente", "ok": True}]}
+            )
+        finally:
+            api_jobs._locks["backup"].release()
+
+    monkeypatch.setattr(api_jobs, "get_config", lambda: Store())
+    monkeypatch.setattr(api_jobs, "get_db", lambda: database)
+    monkeypatch.setattr(api_jobs, "is_locked_down", lambda: False)
+    monkeypatch.setattr(api_jobs, "_reserve_backup_job", reserve)
+    monkeypatch.setattr(api_jobs, "_start_thread", start)
+    monkeypatch.setattr(api_jobs, "_audit_best_effort", lambda *_args, **_kwargs: None)
+
+    detail = api_jobs.job_detail(job_id)
+    if restriction:
+        assert detail["retry_failed_pairs"] == []
+        with pytest.raises(HTTPException, match="separat wiederholbar"):
+            api_jobs.retry_job(job_id, failed_only=True)
+        assert created == []
+    else:
+        assert detail["retry_failed_pairs"] == ["Dokumente"]
+        result = api_jobs.retry_job(job_id, failed_only=True)
+        assert result["pairs"] == ["Dokumente"]
+        assert database.job_get(result["job_id"])["definition_id"] is None
+        assert (
+            database.job_definition_schedule_state({definition["id"]: ""})[
+                definition["id"]
+            ]["last_success"]
+            is None
+        )
+
+
 def test_retry_rejects_configuration_drift_before_queueing(tmp_path: Path, monkeypatch):
     config, _ = validate_config(_config(tmp_path))
     definition = config["backup"]["jobs"][0]

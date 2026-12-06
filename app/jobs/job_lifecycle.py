@@ -18,6 +18,7 @@ BACKUP_KINDS = (
     "restoretest",
     "recovery",
     "bitrotscrub",
+    "cloudtransfer",
 )
 PBS_KINDS = ("pbs", "bootdrill")
 

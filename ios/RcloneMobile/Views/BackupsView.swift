@@ -112,6 +112,7 @@ struct RunsScreen: View {
 
     var body: some View {
         RunsListView()
+            .sicherpfadGlassScreen()
             .navigationTitle("Läufe")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { SettingsButton(showingSettings: $showingSettings) }
@@ -326,6 +327,8 @@ private struct RunRow: View {
             return "Restore-Test #\(job.id)"
         case "recovery":
             return "Recovery #\(job.id)"
+        case "cloudtransfer":
+            return "Cloud-Umzug #\(job.id)"
         default:
             return "Lauf #\(job.id)"
         }
@@ -335,6 +338,7 @@ private struct RunRow: View {
         case "check": "checkmark.shield"
         case "restoretest": "arrow.counterclockwise.circle"
         case "recovery": "lifepreserver"
+        case "cloudtransfer": "icloud.and.arrow.up"
         default: "arrow.triangle.2.circlepath"
         }
     }
@@ -351,6 +355,7 @@ struct RunDetailView: View {
     @State private var logError: String?
     @State private var logDownloadURL: URL?
     @State private var showRetryConfirmation = false
+    @State private var retryPaths: [String] = []
     @State private var isRetrying = false
 
     var body: some View {
@@ -360,7 +365,12 @@ struct RunDetailView: View {
                 if currentJob.isDryRun { Label("Probelauf – keine produktive Sicherung", systemImage: "testtube.2") }
                 LabeledContent("Gestartet", value: AppFormat.date(detail?.startedAt ?? job.startedAt))
                 LabeledContent("Dauer", value: AppFormat.duration(start: detail?.startedAt ?? job.startedAt, end: detail?.endedAt ?? job.endedAt))
-                LabeledContent("Typ", value: (detail?.kind ?? job.kind).uppercased())
+                LabeledContent("Typ", value: currentJob.kind == "cloudtransfer" ? "Cloud-Umzug" : currentJob.kind.uppercased())
+                if currentJob.kind == "cloudtransfer", let summary = currentJob.summary {
+                    if case let .string(source)? = summary["source"] { LabeledContent("Quelle", value: source) }
+                    if case let .string(destination)? = summary["destination"] { LabeledContent("Ziel", value: destination) }
+                    LabeledContent("Inhaltsprüfung", value: summary["verified"] == .bool(true) ? "Bestanden" : "Unvollständig")
+                }
                 if let definitionName = currentJob.definitionName, !definitionName.isEmpty {
                     LabeledContent("Job", value: definitionName)
                 }
@@ -402,17 +412,29 @@ struct RunDetailView: View {
             }
             if isRetryCandidate {
                 Section("Aktionen") {
+                    if let paths = currentJob.retryFailedPairs, !paths.isEmpty {
+                        Button {
+                            retryPaths = paths
+                            showRetryConfirmation = true
+                        } label: {
+                            Label("Nur fehlgeschlagene Datenwege erneut starten", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(isRetrying)
+                    }
                     if canRetry {
-                        Button { showRetryConfirmation = true } label: {
+                        Button {
+                            retryPaths = []
+                            showRetryConfirmation = true
+                        } label: {
                             if isRetrying {
                                 ProgressView()
                             } else {
-                                Label("Job erneut starten", systemImage: "arrow.clockwise")
+                                Label("Gesamten Job erneut starten", systemImage: "arrow.clockwise")
                             }
                         }
                         .disabled(isRetrying)
-                    } else {
-                        Text("Dieser ältere Lauf enthält keine sichere Bindung an Jobdefinition und Konfigurationsstand. Öffne den Job, prüfe den Plan und starte ihn dort neu.")
+                    } else if currentJob.retryFailedPairs?.isEmpty != false {
+                        Text("Dieser Lauf kann hier nicht wiederholt werden. Öffne den Job und prüfe den aktuellen Plan.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -442,6 +464,7 @@ struct RunDetailView: View {
                 }
             }
         }
+        .sicherpfadGlassScreen()
         .navigationTitle("Lauf #\(job.id)")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -466,14 +489,21 @@ struct RunDetailView: View {
         }
         .refreshable { await loadDetail(); await loadLog() }
         .confirmationDialog(
-            "Job erneut starten?",
+            retryPaths.isEmpty ? "Gesamten Job erneut starten?" : "Fehlgeschlagene Datenwege erneut starten?",
             isPresented: $showRetryConfirmation,
             titleVisibility: .visible
         ) {
-            Button("Jetzt erneut starten") { Task { await retryJob() } }
+            Button("Jetzt erneut starten") {
+                let paths = retryPaths
+                Task { await retryJob(paths: paths) }
+            }
             Button("Abbrechen", role: .cancel) {}
         } message: {
-            Text("Der Server startet nur dieselbe Jobdefinition, wenn sich die Konfiguration seit diesem Lauf nicht geändert hat. Andernfalls musst du zuerst einen neuen Plan prüfen.")
+            if retryPaths.isEmpty {
+                Text("Der Server prüft, ob die Konfiguration seit diesem Lauf unverändert ist.")
+            } else {
+                Text((currentJob.isDryRun ? "Probelauf" : "Produktiver Lauf") + " für " + retryPaths.joined(separator: ", "))
+            }
         }
     }
 
@@ -499,10 +529,14 @@ struct RunDetailView: View {
             && !(currentJob.configRevision ?? "").isEmpty
     }
 
-    private func retryJob() async {
+    private func retryJob(paths: [String]) async {
         isRetrying = true
         defer { isRetrying = false }
-        _ = await model.retryJob(id: currentJob.id)
+        if paths.isEmpty {
+            _ = await model.retryJob(id: currentJob.id)
+        } else {
+            _ = await model.retryFailedJobPaths(id: currentJob.id, expectedPaths: paths)
+        }
     }
 
     private func loadDetail() async {

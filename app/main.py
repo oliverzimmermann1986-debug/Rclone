@@ -45,6 +45,7 @@ from .auth_contract import (
 from .config_store import get_config
 from .db import check_database_readonly, database_path, get_db
 from .lockdown import is_locked_down
+from .rate_limit import check_rate_limit, policy_for_request
 from .rclone_args import rclone_subprocess_env
 from .security import (
     CSRF_COOKIE,
@@ -61,6 +62,7 @@ from .routes import (
     api_bitrot,
     api_boot_drill,
     api_browse,
+    api_cloud_transfer,
     api_config,
     api_conflicts,
     api_crypt,
@@ -77,9 +79,11 @@ from .routes import (
     api_recovery,
     api_recovery_diff,
     api_remotes,
+    api_sessions,
     api_storage,
     api_test,
     api_vault,
+    api_vault_files,
     api_versions,
     api_vpn,
     api_webauthn,
@@ -99,6 +103,9 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 MAX_API_BODY_BYTES = 2 * 1024 * 1024
+MAX_QUERY_BYTES = 4096
+MAX_REQUEST_PARAMETERS = 64
+MAX_FORM_BODY_BYTES = 8192
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
@@ -172,7 +179,7 @@ def _set_authenticated_session(response, request: Request, username: str) -> boo
         with account_generation_guard(generation):
             response.set_cookie(
                 SESSION_COOKIE,
-                create_session(username),
+                create_session(username, request=request),
                 httponly=True,
                 samesite="lax",
                 max_age=session_max_age(),
@@ -555,7 +562,7 @@ def _apply_security_headers(response, request: Request, request_id: str):
     response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     response.headers.setdefault(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; script-src 'self'; style-src 'self'; "
         "img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
     )
     hsts_seconds = int(
@@ -614,8 +621,8 @@ def _lockdown_blocks() -> bool:
     try:
         return is_locked_down()
     except Exception:
-        logger.exception("Lockdown-Status nicht lesbar; Anfrage wird nicht gesperrt")
-        return False
+        logger.exception("Lockdown-Status nicht lesbar; Anfrage wird gesperrt")
+        return True
 
 
 @app.middleware("http")
@@ -630,9 +637,56 @@ async def security_middleware(request: Request, call_next):
     if not _host_allowed(request):
         return _error_response(request, request_id, 400, "Host nicht erlaubt")
 
+    # Bound work before FastAPI extracts typed query/form parameters. Older
+    # supported Python environments cannot yet consume the patched FastAPI.
+    raw_query = request.scope.get("query_string", b"")
+    if (
+        len(raw_query) > MAX_QUERY_BYTES
+        or raw_query.count(b"&") >= MAX_REQUEST_PARAMETERS
+    ):
+        return _error_response(request, request_id, 414, "Zu viele Anfrageparameter")
+    raw_headers = request.scope.get("headers", ())
+    if (
+        len(raw_headers) > 128
+        or sum(len(name) + len(value) for name, value in raw_headers) > 16384
+    ):
+        return _error_response(request, request_id, 431, "Zu viele Anfrage-Header")
+
     method = request.method.upper()
+    rate_policy = policy_for_request(method, request.url.path)
+    if rate_policy is not None:
+        allowed, retry_after = check_rate_limit(request, rate_policy)
+        if not allowed:
+            response = _error_response(
+                request,
+                request_id,
+                429,
+                "Zu viele Anfragen. Bitte kurz warten.",
+            )
+            response.headers["Retry-After"] = str(retry_after)
+            return response
+
     state_changing = method in {"POST", "PUT", "PATCH", "DELETE"}
     body_limit_exceeded = False
+    if method in {"GET", "HEAD"} and request.url.path.startswith("/api/"):
+        fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+        if fetch_site in {"cross-site", "same-site"} or (
+            request.headers.get("origin") and not _same_origin(request)
+        ):
+            return _error_response(
+                request, request_id, 403, "Origin-Prüfung fehlgeschlagen"
+            )
+    form_request = (
+        request.headers.get("content-type", "")
+        .lower()
+        .startswith(("application/x-www-form-urlencoded", "multipart/form-data"))
+    )
+    body_limit = (
+        min(MAX_API_BODY_BYTES, MAX_FORM_BODY_BYTES)
+        if form_request
+        else MAX_API_BODY_BYTES
+    )
+    form_separators = 0
     if state_changing and not _same_origin(request):
         if request.url.path == NATIVE_LOGIN_PATH:
             response = JSONResponse(
@@ -664,7 +718,7 @@ async def security_middleware(request: Request, call_next):
                 return _error_response(
                     request, request_id, 400, "Ungültiger Content-Length-Header"
                 )
-            if parsed_length > MAX_API_BODY_BYTES:
+            if parsed_length > body_limit:
                 return _error_response(request, request_id, 413, "Anfrage ist zu groß")
 
         # Content-Length ist bei chunked Requests optional und daher keine
@@ -673,11 +727,14 @@ async def security_middleware(request: Request, call_next):
         received = 0
 
         async def limited_receive():
-            nonlocal received, body_limit_exceeded
+            nonlocal received, body_limit_exceeded, form_separators
             message = await original_receive()
             if message.get("type") == "http.request":
-                received += len(message.get("body", b""))
-                if received > MAX_API_BODY_BYTES:
+                chunk = message.get("body", b"")
+                received += len(chunk)
+                if form_request:
+                    form_separators += chunk.count(b"&")
+                if received > body_limit or form_separators >= MAX_REQUEST_PARAMETERS:
                     body_limit_exceeded = True
                     raise _RequestTooLarge
             return message
@@ -703,12 +760,15 @@ app.include_router(api_storage.router)
 app.include_router(api_diagnostics.router)
 app.include_router(api_maintenance.router)
 app.include_router(api_browse.router)
+app.include_router(api_cloud_transfer.router)
 app.include_router(api_remotes.router)
 app.include_router(api_pbs.router)
 app.include_router(api_push.router)
 app.include_router(api_webauthn.router)
+app.include_router(api_sessions.router)
 app.include_router(api_recovery.router)
 app.include_router(api_vault.router)
+app.include_router(api_vault_files.router)
 app.include_router(api_lockdown.router)
 app.include_router(api_object_lock.router)
 app.include_router(api_vpn.router)
@@ -741,6 +801,7 @@ STATIC_ASSET_ALLOWLIST = frozenset(
         "style.css",
         "workspace.js",
         "workspace.css",
+        "glass.css",
         "manifest.json",
         "sw.js",
         "app-icon-192.png",

@@ -233,3 +233,42 @@ def test_rclone_directories_ignores_stderr_notices(monkeypatch):
     names, truncated = api_browse._rclone_directories("gdrive:")
     assert names == ["Backups", "Schoenmackers-main"]
     assert truncated is False
+
+
+def test_remote_folder_search_reads_past_initial_result_limit(monkeypatch):
+    import io
+
+    class FakeProc:
+        args = ["rclone", "lsf"]
+        returncode = 0
+
+        def __init__(self, _cmd, **_kwargs):
+            self.stdout = io.StringIO(
+                "Archiv-A/\nArchiv-B/\nSecure Folder/\nPrivate Folder/\n"
+            )
+            self.stderr = io.StringIO()
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(api_browse, "_MAX_ENTRIES", 1)
+    monkeypatch.setattr(api_browse.subprocess, "Popen", FakeProc)
+    names, truncated = api_browse._rclone_directories(
+        "cloud:", query="folder", hidden={"cloud:/private folder"}
+    )
+    assert names == ["Secure Folder"]
+    assert truncated is False
+
+
+def test_local_folder_search_applies_before_result_limit(tmp_path, monkeypatch):
+    for name in ("Archiv A", "Archiv B", "Zielordner"):
+        (tmp_path / name).mkdir()
+    monkeypatch.setattr(api_browse, "_browse_roots", lambda: [tmp_path])
+    monkeypatch.setattr(api_browse, "_MAX_ENTRIES", 1)
+
+    initial = api_browse.browse_local(str(tmp_path))
+    result = api_browse.browse_local(str(tmp_path), q="ziel")
+
+    assert initial["truncated"] is True
+    assert result["truncated"] is False
+    assert [entry["name"] for entry in result["entries"]] == ["Zielordner"]

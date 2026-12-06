@@ -68,23 +68,27 @@ def _open_lock_file(path: Path) -> IO[str]:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise OSError("Lockpfad ist keine reguläre Datei")
-        os.fchmod(fd, 0o600)
+        if os.name != "nt":
+            os.fchmod(fd, 0o600)
         return os.fdopen(fd, "r+", encoding="utf-8")
     except Exception:
         os.close(fd)
         raise
 
 
-def try_file_lock(name: Union[str, Path]) -> Optional[HeldFileLock]:
+def try_file_lock(
+    name: Union[str, Path], *, directory: Path | None = None
+) -> Optional[HeldFileLock]:
     """Erwirbt non-blocking eine übertragbare Prozess-Lock-Lease."""
 
-    LOCK_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = LOCK_DIR if directory is None else directory
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        os.chmod(LOCK_DIR, 0o700)
+        os.chmod(directory, 0o700)
     except OSError:
         pass
     safe_name = _safe_lock_name(name)
-    lock_path = LOCK_DIR / f"{safe_name}.lock"
+    lock_path = directory / f"{safe_name}.lock"
     fh: Optional[IO[str]] = None
     try:
         try:

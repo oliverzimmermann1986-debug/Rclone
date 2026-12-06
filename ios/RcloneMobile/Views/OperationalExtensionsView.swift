@@ -12,13 +12,14 @@ struct LockdownControlView: View {
     @State private var message: String?
     @State private var errorMessage: String?
     @State private var manualRemountSteps: [String] = []
+    @State private var blockedMounts: [LockdownReleaseResponse.BlockedMount] = []
 
     var body: some View {
         List {
             statusSection
             credentialsSection
             actionSection
-            if !manualRemountSteps.isEmpty {
+            if !manualRemountSteps.isEmpty || !blockedMounts.isEmpty {
                 remountHintSection
             }
         }
@@ -42,7 +43,7 @@ struct LockdownControlView: View {
                     }
                 }
             }
-            Text("Der Notfall-Lockdown bricht laufende Sync-Jobs sofort ab, sperrt geplante Läufe, trennt konfigurierte Backup-Mounts und widerruft Web-Sitzungen.")
+            Text("Der Notfall-Lockdown bricht laufende Sync-Jobs sofort ab, sperrt geplante Läufe und widerruft Web-Sitzungen. Wenn möglich, werden konfigurierte Backup-Mounts schreibgeschützt eingehängt.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
@@ -90,10 +91,14 @@ struct LockdownControlView: View {
     }
 
     private var remountHintSection: some View {
-        Section("Manuelle Schritte nach Freigabe") {
+        Section(status.active ? "Vor der Freigabe" : "Manuelle Schritte") {
+            ForEach(blockedMounts, id: \.mountpoint) { mount in
+                LabeledContent(mount.mountpoint, value: mount.reason)
+            }
             ForEach(manualRemountSteps, id: \.self) { step in
                 Text(step)
                     .font(.caption.monospaced())
+                    .textSelection(.enabled)
             }
         }
     }
@@ -134,7 +139,12 @@ struct LockdownControlView: View {
             let result = try await client.releaseLockdown(password: password)
             password = ""
             manualRemountSteps = result.manualSteps
-            message = "Lockdown wurde aufgehoben."
+            blockedMounts = result.blockedMounts ?? []
+            if result.released {
+                message = "Lockdown wurde aufgehoben."
+            } else if !blockedMounts.isEmpty {
+                errorMessage = "Lockdown bleibt aktiv. Prüfe die aufgeführten Mounts und versuche es erneut."
+            }
             await loadStatus()
         } catch {
             errorMessage = error.localizedDescription

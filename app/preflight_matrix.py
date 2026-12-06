@@ -89,10 +89,61 @@ def _pair_matrix(pair: dict[str, Any], root: Path) -> dict[str, Any]:
     except OSError:
         entry["error"] = "Logdatei ist nicht lesbar"
         return entry
-    matrix = parse_dry_run_log(data[:_MAX_LOG_BYTES].decode("utf-8", errors="replace"))
+    try:
+        decoded = data[:_MAX_LOG_BYTES].decode("utf-8")
+    except UnicodeDecodeError:
+        entry["error"] = "Logdatei enthält ungültige Textdaten"
+        decoded = data[:_MAX_LOG_BYTES].decode("utf-8", errors="replace")
+    matrix = parse_dry_run_log(decoded)
+    if not data:
+        entry["error"] = "Logdatei ist leer"
+    elif any(
+        " as --dry-run is set" in line
+        and not line.startswith("# ")
+        and not _SKIPPED_RE.fullmatch(line.rstrip("\r"))
+        for line in decoded.split("\n")
+    ):
+        entry["error"] = "Das Protokoll enthält nicht auswertbare Trockenlauf-Einträge"
     matrix["truncated"] = matrix["truncated"] or len(data) > _MAX_LOG_BYTES
     entry["matrix"] = matrix
     return entry
+
+
+def _start_blocked_reason(
+    job: dict[str, Any],
+    summary: dict[str, Any],
+    pairs: list[dict[str, Any]],
+    matrices: list[dict[str, Any]],
+) -> str | None:
+    if job["kind"] != "backup":
+        return "Produktiven Quick-Sync separat starten."
+    if job.get("status") != "ok" or summary.get("ok") is not True:
+        return "Der Probelauf wurde nicht erfolgreich abgeschlossen. Bitte neu prüfen."
+    if not job.get("config_revision"):
+        return (
+            "Der Probelauf hat keinen gebundenen Konfigurationsstand. Bitte neu prüfen."
+        )
+    names = [pair.get("name") for pair in pairs]
+    if (
+        not pairs
+        or summary.get("total_pairs") != len(pairs)
+        or not all(isinstance(name, str) and name.strip() for name in names)
+        or len(set(names)) != len(pairs)
+        or any(pair.get("ok") is not True for pair in pairs)
+    ):
+        return "Der Probelauf enthält keine vollständigen Datenweg-Ergebnisse. Bitte neu prüfen."
+    if any(pair.get("excluded_paths") for pair in pairs):
+        return "Der Probelauf hatte bereits Pfadausschlüsse. Bitte ohne Einmalausschlüsse neu prüfen."
+    if any(pair.get("preflight_log_format") != "rclone-text-v1" for pair in pairs):
+        return "Das Logformat des Probelaufs ist für die Freigabe nicht bestätigt. Bitte mit Standard-Protokollierung neu prüfen."
+    if any(
+        entry.get("error") or entry["matrix"] is None or entry["matrix"]["truncated"]
+        for entry in matrices
+    ):
+        return (
+            "Die Änderungsmatrix ist unvollständig. Bitte den Probelauf erneut prüfen."
+        )
+    return None
 
 
 def job_matrix(
@@ -107,15 +158,24 @@ def job_matrix(
             "Preflight-Matrix gibt es nur für Dry-Run-Läufe von Backup oder Quick-Sync"
         )
     root = Path(logs_root).resolve() if logs_root else maintenance.logs_root()
-    summary = job.get("summary") or {}
+    raw_summary = job.get("summary")
+    summary = raw_summary if isinstance(raw_summary, dict) else {}
     # Quick-Sync speichert einen flachen Summary ohne "pairs".
-    pairs = summary["pairs"] if "pairs" in summary else [summary]
+    raw_pairs = summary.get("pairs") if job["kind"] == "backup" else [summary]
+    pairs = (
+        raw_pairs
+        if isinstance(raw_pairs, list) and all(isinstance(p, dict) for p in raw_pairs)
+        else []
+    )
+    matrices = [_pair_matrix(pair, root) for pair in pairs]
     return {
         "job_id": job_id,
         "kind": job.get("kind"),
+        "definition_id": job.get("definition_id"),
         "config_revision": str(job.get("config_revision") or ""),
         "dry_run": True,
-        "pairs": [_pair_matrix(pair, root) for pair in pairs],
+        "pairs": matrices,
+        "start_blocked_reason": _start_blocked_reason(job, summary, pairs, matrices),
     }
 
 

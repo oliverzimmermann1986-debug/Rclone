@@ -9,6 +9,7 @@ live in the sync-excluded ``Sicherpfad`` subtree of the selected data path.
 from __future__ import annotations
 
 import hashlib
+import functools
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from typing import Any, BinaryIO, Mapping
 from .db import Database
 from .notifications import notify
 from .rclone_args import rclone_subprocess_env
+from .rclone_bounded import bounded_rclone_capture
 
 logger = logging.getLogger(__name__)
 MAX_FILE_BYTES = 50 * 1024 * 1024 * 1024
@@ -153,9 +155,34 @@ def _hash_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _hash_stream(stream: BinaryIO) -> str:
+def _blob_signature(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+@functools.lru_cache(maxsize=128)
+def _verified_blob_at_signature(
+    path: str, expected_sha256: str, signature: tuple[int, int, int, int, int]
+) -> bool:
+    blob = Path(path)
+    if _blob_signature(blob.stat()) != signature:
+        return False
+    valid = _hash_file(blob) == expected_sha256
+    return valid and _blob_signature(blob.stat()) == signature
+
+
+def _hash_stream(stream: BinaryIO, *, max_bytes: int | None = None) -> str:
     digest = hashlib.sha256()
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+    received = 0
+    while True:
+        read_size = 1024 * 1024
+        if max_bytes is not None:
+            read_size = min(read_size, max_bytes - received + 1)
+        chunk = stream.read(read_size)
+        if not chunk:
+            break
+        received += len(chunk)
+        if max_bytes is not None and received > max_bytes:
+            raise RuntimeError("Zielkopie überschreitet die erwartete Dateigröße")
         digest.update(chunk)
     return digest.hexdigest()
 
@@ -581,13 +608,10 @@ def _copy_and_verify_local(
 def _copy_and_verify_remote(
     blob: Path, target: str, expected_sha256: str, *, timeout: int
 ) -> None:
-    copied = subprocess.run(
+    copied = bounded_rclone_capture(
         ["rclone", "copyto", "--immutable", "--", str(blob), target],
-        capture_output=True,
-        text=True,
+        max_bytes=64 * 1024,
         timeout=timeout,
-        stdin=subprocess.DEVNULL,
-        env=rclone_subprocess_env(),
     )
     copy_error = (copied.stderr or copied.stdout or "").strip()[:500]
     if copied.returncode != 0:
@@ -598,7 +622,7 @@ def _copy_and_verify_remote(
     process = subprocess.Popen(
         ["rclone", "cat", "--", target],
         stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
         stdin=subprocess.DEVNULL,
         env=rclone_subprocess_env(),
     )
@@ -606,29 +630,35 @@ def _copy_and_verify_remote(
 
     def kill_on_timeout() -> None:
         timed_out.set()
-        process.kill()
+        try:
+            process.kill()
+        except OSError:
+            pass
 
     watchdog = threading.Timer(timeout, kill_on_timeout)
     watchdog.daemon = True
     watchdog.start()
     try:
         assert process.stdout is not None
-        actual = _hash_stream(process.stdout)
-        _stdout, stderr = process.communicate(timeout=10)
+        with process.stdout:
+            actual = _hash_stream(process.stdout, max_bytes=blob.stat().st_size)
+        process.wait(timeout=10)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.communicate()
+        process.wait(timeout=10)
         raise RuntimeError(
             "Prüfung der Zielkopie hat das Zeitlimit überschritten"
         ) from None
     finally:
         watchdog.cancel()
+        if process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
     if timed_out.is_set():
         raise RuntimeError("Prüfung der Zielkopie hat das Zeitlimit überschritten")
     if process.returncode != 0:
-        detail = (stderr or b"").decode("utf-8", errors="replace").strip()[:500]
         raise RuntimeError(
-            f"Zielkopie konnte nicht geprüft werden: {detail or process.returncode}"
+            f"Zielkopie konnte nicht geprüft werden: rclone Exit-Code {process.returncode}"
         )
     if actual != expected_sha256:
         raise RuntimeError("SHA-256-Prüfung der Zielkopie ist fehlgeschlagen")
@@ -796,6 +826,46 @@ def library(
     return records[: max(1, min(int(limit), MAX_LIBRARY_ITEMS))]
 
 
+def _files_metadata(root: Path, upload_id: str) -> dict[str, Any] | None:
+    """Expose just the fields needed by the read-only iPhone Files location."""
+    try:
+        record = _load_record(root, upload_id)
+        if record.get("status") != "ready" or record.get("verified") is not True:
+            return None
+        filename = safe_filename(record["filename"])
+        size = int(record["size"])
+        digest = record["sha256"]
+        if not (
+            0 < size <= MAX_FILE_BYTES
+            and isinstance(digest, str)
+            and len(digest) == 64
+            and all(char in "0123456789abcdef" for char in digest)
+        ):
+            return None
+        return {"id": upload_id, "filename": filename, "size": size, "sha256": digest}
+    except (VaultError, ValueError, TypeError, KeyError):
+        return None
+
+
+def files_metadata(config: Mapping[str, Any], upload_id: str) -> dict[str, Any] | None:
+    return _files_metadata(vault_root(config), upload_id)
+
+
+def files_page(
+    config: Mapping[str, Any], *, after: str = "", limit: int = 100
+) -> dict[str, Any]:
+    root = vault_root(config)
+    items = []
+    for path in sorted((root / "records").glob("*.json")):
+        if path.stem <= after:
+            continue
+        if item := _files_metadata(root, path.stem):
+            if len(items) == limit:
+                return {"items": items, "next": items[-1]["id"]}
+            items.append(item)
+    return {"items": items, "next": None}
+
+
 def _restore_missing_blob(
     root: Path, config: Mapping[str, Any], record: dict[str, Any]
 ) -> Path:
@@ -940,9 +1010,12 @@ def download_blob(config: Mapping[str, Any], upload_id: str) -> tuple[Path, str]
                 transfer_lock.release()
                 if _TRANSFER_LOCKS.get(upload_id) is transfer_lock:
                     _TRANSFER_LOCKS.pop(upload_id, None)
-    if blob.stat().st_size != int(record.get("size") or -1):
+    info = blob.stat()
+    if info.st_size != int(record.get("size") or -1):
         raise VaultError("Der lokale Wiederherstellungs-Blob ist beschädigt")
-    if _hash_file(blob) != str(record.get("sha256") or ""):
+    if not _verified_blob_at_signature(
+        str(blob), str(record.get("sha256") or ""), _blob_signature(info)
+    ):
         raise VaultError("Der lokale Wiederherstellungs-Blob ist beschädigt")
     return blob, safe_filename(str(record.get("filename") or "Wiederherstellung"))
 

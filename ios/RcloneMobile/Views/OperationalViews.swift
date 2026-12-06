@@ -136,6 +136,9 @@ struct PathBrowserSheet: View {
     @State private var showingCreateFolder = false
     @State private var showingRemoteSetup = false
     @State private var folderName = ""
+    @State private var folderSearch = ""
+    @State private var appliedFolderSearch = ""
+    @State private var loadToken: UUID?
 
     init(
         kind: PathBrowserKind,
@@ -194,15 +197,29 @@ struct PathBrowserSheet: View {
                         .disabled(!canCreateFolder || isCreating)
                     }
                     Section("Ordner") {
-                        ForEach(result.entries) { entry in
+                        TextField("Ordnername suchen", text: $folderSearch)
+                            .autocorrectionDisabled()
+                            .submitLabel(.search)
+                            .onSubmit { Task { await searchFolders() } }
+                        Button { Task { await searchFolders() } } label: {
+                            Label("Ordner suchen", systemImage: "magnifyingglass")
+                        }
+                        .disabled(isLoading)
+                        if isLoading { ProgressView("Ordner werden geladen …") }
+                        ForEach(displayedEntries(result)) { entry in
                             Button { Task { await load(entry.path) } } label: {
                                 HStack { Label(entry.name, systemImage: "folder"); Spacer(); Image(systemName: "chevron.right") }
                             }
                             .foregroundStyle(.primary)
                         }
-                        if result.entries.isEmpty { Text("Keine Unterordner").foregroundStyle(.secondary) }
+                        if displayedEntries(result).isEmpty && !isLoading {
+                            Text("Keine Ordner gefunden").foregroundStyle(.secondary)
+                        }
                     }
-                    if result.truncated == true { Text("Weitere Einträge wurden aus Sicherheitsgründen ausgeblendet.").font(.caption) }
+                    if result.truncated == true && !isLoading {
+                        Text("Die Liste ist begrenzt. Suche nach einem Ordnernamen, um weitere Ordner zu finden.")
+                            .font(.caption)
+                    }
                 } else if isLoading {
                     ProgressView("Ordner werden geladen …")
                 }
@@ -251,24 +268,44 @@ struct PathBrowserSheet: View {
         kind == .local ? localPath : remotePath
     }
 
-    private func load(_ path: String, kind requestedKind: PathBrowserKind? = nil) async {
+    private func displayedEntries(_ response: BrowseResponse) -> [BrowseEntry] {
+        guard !appliedFolderSearch.isEmpty, response.searchQuery != appliedFolderSearch else {
+            return response.entries
+        }
+        // Ältere Server liefern die normale Liste, wenn sie den Suchparameter nicht kennen.
+        return response.entries.filter { $0.name.localizedCaseInsensitiveContains(appliedFolderSearch) }
+    }
+
+    private func searchFolders() async {
+        let query = String(folderSearch.trimmingCharacters(in: .whitespacesAndNewlines).prefix(128))
+        await load(savedPath(for: selectedKind), query: query)
+    }
+
+    private func load(_ path: String, kind requestedKind: PathBrowserKind? = nil, query: String = "") async {
         let requestKind = requestedKind ?? selectedKind
+        let token = UUID()
+        loadToken = token
+        folderSearch = query
         isLoading = true
         errorMessage = nil
+        defer { if loadToken == token { isLoading = false } }
         do {
             let response = try await model.withCurrentClient {
+                if !query.isEmpty {
+                    return try await $0.searchBrowse(path: path, query: query, isRemote: requestKind == .remote)
+                }
                 if requestKind == .local { return try await $0.browseLocal(path: path) }
                 return try await $0.browseRemote(path: path)
             }
-            guard requestKind == selectedKind else { return }
+            guard loadToken == token, requestKind == selectedKind else { return }
             result = response
+            appliedFolderSearch = query
             if requestKind == .local { localPath = response.path } else { remotePath = response.path }
         }
         catch is CancellationError {}
         catch {
-            if requestKind == selectedKind { errorMessage = error.localizedDescription }
+            if loadToken == token, requestKind == selectedKind { errorMessage = error.localizedDescription }
         }
-        if requestKind == selectedKind { isLoading = false }
     }
 
     private func createFolder() async {
@@ -533,6 +570,7 @@ private struct FilterFileView: View {
     @EnvironmentObject private var model: AppModel
     @State private var filter: FilterFile?
     @State private var content = ""
+    @State private var currentPassword = ""
     @State private var errorMessage: String?
 
     var body: some View {
@@ -543,9 +581,10 @@ private struct FilterFileView: View {
                     TextEditor(text: $content).font(.system(.body, design: .monospaced)).frame(minHeight: 300)
                 }
                 Section {
-                    Button("Speichern") { Task { await save() } }.disabled(!isDirty)
+                    SecureField("Aktuelles Passwort", text: $currentPassword).textContentType(.password)
+                    Button("Speichern") { Task { await save() } }.disabled(!isDirty || currentPassword.isEmpty)
                     Button("Serverstand neu laden") { Task { await load() } }
-                } footer: { Text("Einträge werden direkt von rclone ausgewertet. Die Serverrevision schützt vor Überschreiben paralleler Änderungen.") }
+                } footer: { Text("Einträge werden direkt von rclone ausgewertet. Passwort und Serverrevision schützen vor unbefugten oder parallelen Änderungen.") }
             } else { ProgressView("Filter-Datei wird geladen …") }
             if let errorMessage { Section { Label(errorMessage, systemImage: "exclamationmark.triangle").foregroundStyle(.red) } }
         }
@@ -564,9 +603,10 @@ private struct FilterFileView: View {
         guard let filter else { return }
         do {
             let result = try await model.withCurrentClient {
-                try await $0.saveFilterFile(FilterFileSaveRequest(content: content, revision: filter.revision))
+                try await $0.saveFilterFile(FilterFileSaveRequest(content: content, revision: filter.revision, currentPassword: currentPassword))
             }
             self.filter = FilterFile(path: result.path, exists: true, content: content, revision: result.revision)
+            currentPassword = ""
             errorMessage = nil
         } catch APIError.revisionConflict(let message, _) {
             errorMessage = "\(message). Lade den Serverstand neu."

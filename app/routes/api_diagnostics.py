@@ -93,15 +93,13 @@ def _rclone_version_check() -> dict[str, Any]:
             )
 
         parts = [int(x) for x in ver.split(".")]
-        major = parts[0]
-        minor = parts[1] if len(parts) > 1 else 0
-        # Empfohlen ab 1.70 wegen Drive- und bisync-Verbesserungen
-        if major > 1 or (major == 1 and minor >= 70):
+        # 1.76.0 contains the fixes for unsafe object names and credential
+        # forwarding in affected remote backends.
+        if tuple(parts) >= (1, 76, 0):
             return _ok("rclone-version", f"rclone {ver}", version=ver)
         return _warn(
             "rclone-version",
-            f"rclone {ver} ist relativ alt – empfohlen ≥ 1.70 "
-            "(bessere Google-Drive- und bisync-Stabilität)",
+            f"rclone {ver} hat bekannte Sicherheitslücken – empfohlen ≥ 1.76.0",
             version=ver,
         )
     except FileNotFoundError:
@@ -269,6 +267,37 @@ def _integration_checks(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     return checks
 
 
+def _web_security_warnings(snapshot: dict[str, Any]) -> list[str]:
+    """Erkennt riskante Web-Einstellungen für Doctor und Lagebild."""
+    web = snapshot.get("web") if isinstance(snapshot, dict) else {}
+    web = web if isinstance(web, dict) else {}
+    warnings: list[str] = []
+    allowed_hosts = web.get("allowed_hosts", ["localhost", "127.0.0.1", "::1"]) or [
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    ]
+    if isinstance(allowed_hosts, str):
+        allowed_hosts = [allowed_hosts]
+    if "*" in {str(item).strip() for item in allowed_hosts}:
+        warnings.append(
+            "web.allowed_hosts enthält den Wildcard-Eintrag '*' (auf konkrete Hostnamen einschränken)"
+        )
+    if web.get("secure_cookie", "auto") is False:
+        warnings.append(
+            "web.secure_cookie ist deaktiviert (Session-Cookie wird auch unverschlüsselt gesendet)"
+        )
+    try:
+        hsts_seconds = int(web.get("hsts_seconds", 0) or 0)
+    except (TypeError, ValueError):
+        hsts_seconds = 0
+    if hsts_seconds <= 0:
+        warnings.append(
+            "web.hsts_seconds ist deaktiviert (HSTS für HTTPS-Betrieb empfohlen)"
+        )
+    return warnings
+
+
 @router.get("/doctor")
 def doctor() -> dict[str, Any]:
     snapshot = get_config().snapshot()
@@ -284,6 +313,14 @@ def doctor() -> dict[str, Any]:
         checks.extend(_warn("Konfiguration", warning) for warning in warnings)
     except ConfigValidationError as exc:
         checks.extend(_err("Konfiguration", message) for message in exc.errors)
+
+    web_sec_warnings = _web_security_warnings(snapshot)
+    if web_sec_warnings:
+        checks.extend(_warn("Web-Sicherheit", msg) for msg in web_sec_warnings)
+    else:
+        checks.append(
+            _ok("Web-Sicherheit", "Host-Allowlist, Secure-Cookie und HSTS konfiguriert")
+        )
 
     try:
         db = get_db()
@@ -453,6 +490,8 @@ def doctor() -> dict[str, Any]:
             str(version_check.get("message") or "Version-Check fehlgeschlagen"),
         )
         if version_check.get("level") == "error"
+        else _warn("rclone", str(version_check.get("message") or "rclone veraltet"))
+        if version_check.get("level") == "warn"
         else _ok("rclone", str(version_check.get("message") or "rclone ok"))
     )
 
@@ -967,6 +1006,40 @@ def _build_overview() -> dict[str, Any]:
             }
         )
 
+    web_security_warnings = _web_security_warnings(cfg)
+    for warning in web_security_warnings:
+        alerts.append(
+            {
+                "source": "web_security",
+                "level": "warn",
+                "message": f"Web-Sicherheit: {warning}",
+            }
+        )
+
+    # Kompakte Verlaufsdaten (Dauer & Datenvolumen) für Lagebild-Sparklines.
+    trends: list[dict[str, Any]] = []
+    for job in reversed(last_jobs[:14]):
+        started = float(job.get("started_at") or 0)
+        ended = float(job.get("ended_at") or 0)
+        duration = max(0.0, ended - started) if started and ended >= started else 0.0
+        summary = job.get("summary") if isinstance(job.get("summary"), dict) else {}
+        transferred = int(
+            summary.get("bytes_transferred")
+            or summary.get("transferred_bytes")
+            or summary.get("bytes")
+            or 0
+        )
+        trends.append(
+            {
+                "id": job.get("id"),
+                "kind": job.get("kind"),
+                "status": job.get("status"),
+                "started_at": started,
+                "duration_s": round(duration, 1),
+                "bytes": max(0, transferred),
+            }
+        )
+
     result = {
         "app": {
             "version": __version__,
@@ -998,7 +1071,9 @@ def _build_overview() -> dict[str, Any]:
             "last_success": last_success,
             "last_error": last_error,
             "stats_24h": stats_24h,
+            "trends": trends,
         },
+        "security_warnings": web_security_warnings,
         "alerts": alerts,
         "generated_at": now,
     }

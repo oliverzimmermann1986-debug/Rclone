@@ -327,7 +327,7 @@ final class APIClientSessionTests: XCTestCase {
         )
 
         do {
-            _ = try await client.saveFilterFile(FilterFileSaveRequest(content: "- *.tmp", revision: "old"))
+            _ = try await client.saveFilterFile(FilterFileSaveRequest(content: "- *.tmp", revision: "old", currentPassword: "test-password"))
             XCTFail("Filter conflict expected")
         } catch let error as APIError {
             XCTAssertEqual(error, .revisionConflict(message: "Filter parallel geändert", currentRevision: "new"))
@@ -533,6 +533,47 @@ final class APIClientSessionTests: XCTestCase {
                 .queryItems?.first(where: { $0.name == "include_remote" })?.value,
             "false"
         )
+    }
+
+    func testDeviceSessionsResponseDecodesIdleTimeoutAndCurrentFlag() throws {
+        let json = Data("""
+        {
+          "sessions": [
+            {
+              "sid": "abc123",
+              "device": "Sicherpfad iOS-App",
+              "ip": "192.168.1.50",
+              "created_at": 1730000000,
+              "last_seen": 1730000600,
+              "current": true
+            }
+          ],
+          "idle_timeout_seconds": 1800,
+          "session_max_age_seconds": 604800
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(DeviceSessionsResponse.self, from: json)
+        XCTAssertEqual(decoded.idleTimeoutSeconds, 1800)
+        XCTAssertEqual(decoded.sessions.count, 1)
+        XCTAssertEqual(decoded.sessions[0].device, "Sicherpfad iOS-App")
+        XCTAssertTrue(decoded.sessions[0].current)
+    }
+
+    func testOverviewResponseDecodesSecurityWarningsWithBackwardCompatibleDefault() throws {
+        let withWarnings = Data("""
+        {
+          "app": {"version": "2.5.1", "timezone": "Europe/Berlin"},
+          "system": {"hostname": "srv", "platform": "Linux", "kernel": "6.8", "python": "3.12", "virtualization": "lxc", "addresses": [], "uptime_seconds": 10},
+          "services": {"web": {"enabled": "enabled", "active": "active"}, "scheduler": {"enabled": "enabled", "active": "active", "configured_enabled": true}},
+          "pairs": {"total": 0, "enabled": 0, "scheduled": 0, "manual": 0, "destructive": 0, "health": []},
+          "jobs": {"definitions": [], "total_definitions": 0, "scheduled_definitions": 0, "stats_24h": {"total": 0, "by_status": {}, "by_kind": {}}},
+          "alerts": [],
+          "security_warnings": ["web.hsts_seconds ist deaktiviert"],
+          "generated_at": 1730000000
+        }
+        """.utf8)
+        let decoded = try JSONDecoder().decode(OverviewResponse.self, from: withWarnings)
+        XCTAssertEqual(decoded.securityWarnings, ["web.hsts_seconds ist deaktiviert"])
     }
 }
 

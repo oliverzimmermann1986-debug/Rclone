@@ -10,6 +10,12 @@ struct DashboardView: View {
 
     var body: some View {
         List {
+            Section {
+                NavigationLink { ServerOverviewView() } label: {
+                    Label("Alle Server", systemImage: "server.rack")
+                }
+            }
+            .sicherpfadGlassListRow()
             if let lockdown = model.lockdownStatus, lockdown.active {
                 Section {
                     NavigationLink {
@@ -21,6 +27,7 @@ struct DashboardView: View {
                                 .foregroundStyle(.white)
                                 .frame(width: 36, height: 36)
                                 .background(.red, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .shadow(color: .red.opacity(0.45), radius: 8, y: 3)
                                 .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("NOTFALL-LOCKDOWN AKTIV")
@@ -40,7 +47,7 @@ struct DashboardView: View {
                         }
                         .padding(.vertical, 4)
                     }
-                    .listRowBackground(Color.red.opacity(0.12))
+                    .sicherpfadGlassListRow(accent: .red)
                     .accessibilityLabel("Notfall-Lockdown aktiv. \(lockdown.reason ?? "Alle Sicherungen und Zeitpläne sind gesperrt.") Tippen zum Verwalten.")
                 }
             }
@@ -53,6 +60,7 @@ struct DashboardView: View {
                     Section("Aktiver Lauf") {
                         liveProgress
                     }
+                    .sicherpfadGlassListRow(accent: model.progressIsStale ? .orange : .blue)
                 }
 
                 if model.batchIsRunning || !model.batchDefinitions.isEmpty {
@@ -73,6 +81,7 @@ struct DashboardView: View {
                             .accessibilityElement(children: .combine)
                         }
                     }
+                    .sicherpfadGlassListRow()
                 }
 
                 if !protectionIncidents(for: overview).isEmpty {
@@ -82,6 +91,7 @@ struct DashboardView: View {
                         }
                         .buttonStyle(.plain)
                     }
+                    .sicherpfadGlassListRow(accent: .orange)
                 }
 
                 Section("Direkt vom iPhone") {
@@ -90,8 +100,13 @@ struct DashboardView: View {
                             Image(systemName: "iphone.and.arrow.forward")
                                 .font(.title3)
                                 .foregroundStyle(.green)
-                                .frame(width: 34, height: 34)
-                                .background(.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .frame(width: 36, height: 36)
+                                .background(.green.opacity(0.18), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                        .strokeBorder(Color.white.opacity(0.42), lineWidth: 0.8)
+                                }
+                                .shadow(color: .green.opacity(0.32), radius: 8, y: 3)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text("Geräte-Vault").font(.body.weight(.semibold))
                                 Text("Fotos und Dateien verifiziert in deinen Schutzpfad legen")
@@ -101,6 +116,7 @@ struct DashboardView: View {
                         }
                     }
                 }
+                .sicherpfadGlassListRow()
 
                 Section {
                     if let pairs = model.storage?.pairs, !pairs.isEmpty {
@@ -163,6 +179,7 @@ struct DashboardView: View {
                         Text("Datenweg antippen, um Größenvergleich und Dateitypen zu sehen.")
                     }
                 }
+                .sicherpfadGlassListRow()
 
                 if let last = overview.jobs.last {
                     Section("Letzter Lauf") {
@@ -184,6 +201,7 @@ struct DashboardView: View {
                             }
                         }
                     }
+                    .sicherpfadGlassListRow()
                 }
             } else {
                 switch model.overviewState {
@@ -191,12 +209,15 @@ struct DashboardView: View {
                     LoadFailureView(title: "Lage nicht geladen", message: message) {
                         Task { await model.refresh() }
                     }
+                    .sicherpfadGlassListRow()
                 default:
                     LoadingSection(label: "Lage wird geladen …")
+                        .sicherpfadGlassListRow()
                 }
             }
         }
         .listStyle(.insetGrouped)
+        .sicherpfadGlassScreen()
         .navigationTitle("Lage")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -270,24 +291,26 @@ struct DashboardView: View {
     }
 
     private func protectionLevel(for overview: OverviewResponse) -> ProtectionLevel {
+        let enabledStoragePairs = (model.storage?.pairs ?? []).filter(\.enabled)
         if overview.alerts.contains(where: { $0.level.lowercased() == "error" }) { return .error }
-        if model.storage?.pairs.contains(where: { $0.restoreEvidence?.state == "failed" }) == true { return .error }
+        if enabledStoragePairs.contains(where: { $0.restoreEvidence?.state == "failed" }) { return .error }
         if overview.pairs.health.contains(where: { $0.hasFailure }) {
             return .error
         }
         if !overview.services.scheduler.configuredEnabled || overview.services.scheduler.control?.paused == true { return .warning }
         if overview.alerts.contains(where: { ["warn", "warning"].contains($0.level.lowercased()) }) { return .warning }
         if overview.pairs.health.contains(where: { $0.overdue == true }) { return .warning }
-        if model.storage?.pairs.contains(where: { $0.restoreEvidence?.isCurrent != true }) == true { return .warning }
+        if enabledStoragePairs.contains(where: { $0.restoreEvidence?.isCurrent != true }) { return .warning }
         if overview.pairs.total == 0 || overview.pairs.scheduled == 0 || overview.jobs.lastSuccess == nil { return .warning }
         return .ok
     }
 
     private func nextProtectionAction(for overview: OverviewResponse, level: ProtectionLevel) -> String {
+        let enabledStoragePairs = (model.storage?.pairs ?? []).filter(\.enabled)
         if let alert = overview.alerts.first(where: { $0.level.lowercased() == "error" }) {
             return alert.message
         }
-        if let pair = model.storage?.pairs.first(where: { $0.restoreEvidence?.state == "failed" }) {
+        if let pair = enabledStoragePairs.first(where: { $0.restoreEvidence?.state == "failed" }) {
             return "Restore-Nachweis für \(pair.name) fehlgeschlagen. Befund öffnen und erneut prüfen."
         }
         if let pair = overview.pairs.health.first(where: {
@@ -303,7 +326,7 @@ struct DashboardView: View {
         if let pair = overview.pairs.health.first(where: { $0.overdue == true }) {
             return "Datenweg \(pair.name) ist überfällig. Zeitplan oder Serverzustand prüfen."
         }
-        if let pair = model.storage?.pairs.first(where: { $0.restoreEvidence?.isCurrent != true }) {
+        if let pair = enabledStoragePairs.first(where: { $0.restoreEvidence?.isCurrent != true }) {
             return "Wiederherstellbarkeit von \(pair.name) mit einer aktuellen Stichprobe nachweisen."
         }
         if overview.pairs.total == 0 { return "Ersten Datenweg zwischen Quelle und Ziel anlegen." }
@@ -314,7 +337,8 @@ struct DashboardView: View {
     }
 
     private var restoreProofMetric: String {
-        guard let pairs = model.storage?.pairs else { return "–" }
+        guard let allPairs = model.storage?.pairs else { return "–" }
+        let pairs = allPairs.filter(\.enabled)
         let evidence = pairs.compactMap(\.restoreEvidence)
         guard !evidence.isEmpty else { return "–" }
         return "\(evidence.filter { $0.isCurrent }.count)/\(pairs.count)"
@@ -502,11 +526,7 @@ private struct ProtectionStatusCard: View {
             }
         }
         .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .stroke(level.color.opacity(0.16), lineWidth: 1)
-        }
+        .sicherpfadGlassCard(cornerRadius: 28, accent: level.color, prominent: true)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Schutzstatus \(level.title). Vertrauensscore \(score) von 100. \(activePaths) von \(totalPaths) Datenwegen aktiv. \(nextAction)")
     }
@@ -548,9 +568,10 @@ private struct IncidentCenterRow: View {
             Spacer()
             Text("\(incidents.count)")
                 .font(.subheadline.monospacedDigit().weight(.semibold))
-                .padding(.horizontal, 9)
+                .foregroundStyle(hasErrors ? .red : .orange)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5)
-                .background((hasErrors ? Color.red : Color.orange).opacity(0.13), in: Capsule())
+                .sicherpfadGlassBadge(color: hasErrors ? .red : .orange)
             Image(systemName: "chevron.right")
                 .font(.caption.bold())
                 .foregroundStyle(.tertiary)
@@ -572,19 +593,31 @@ private struct DataPathSignatureMark: View {
     var body: some View {
         ZStack {
             Circle()
-                .fill(color.opacity(0.11))
+                .fill(.ultraThinMaterial)
+            Circle()
+                .fill(color.opacity(0.18))
+            Circle()
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.75), color.opacity(0.55)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.25
+                )
             DataPathSignatureShape()
                 .stroke(
-                    .primary.opacity(0.82),
+                    .primary.opacity(0.86),
                     style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)
                 )
                 .padding(12)
             Circle()
                 .fill(color)
-                .frame(width: 8, height: 8)
+                .frame(width: 9, height: 9)
                 .offset(x: 8, y: 4)
-                .shadow(color: color.opacity(0.3), radius: 3)
+                .shadow(color: color.opacity(0.65), radius: 5)
         }
+        .shadow(color: color.opacity(0.28), radius: 12, y: 4)
     }
 }
 

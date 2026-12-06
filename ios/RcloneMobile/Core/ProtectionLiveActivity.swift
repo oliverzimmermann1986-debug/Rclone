@@ -33,7 +33,7 @@ final class ProtectionLiveActivityCoordinator {
                 }
             }
         } else {
-            end(state)
+            end()
         }
     }
 
@@ -41,16 +41,32 @@ final class ProtectionLiveActivityCoordinator {
         let state = ProtectionActivityAttributes.ContentState(
             kind: "backup", pair: "Sicherung", status: "ended", percent: nil, transferred: nil, error: nil
         )
-        end(state)
+        var activities = Activity<ProtectionActivityAttributes>.activities
+        if let activity, !activities.contains(where: { $0.id == activity.id }) {
+            activities.append(activity)
+        }
+        activity = nil
+        let activitiesToEnd = activities
+        Task {
+            for activity in activitiesToEnd {
+                await activity.end(
+                    ActivityContent(state: state, staleDate: nil),
+                    dismissalPolicy: .immediate
+                )
+            }
+        }
     }
 
-    private func end(_ state: ProtectionActivityAttributes.ContentState) {
+    private func end() {
         guard let activity else { return }
         self.activity = nil
+        let state = ProtectionActivityAttributes.ContentState(
+            kind: "backup", pair: "Sicherung", status: "ended", percent: nil, transferred: nil, error: nil
+        )
         Task {
             await activity.end(
                 ActivityContent(state: state, staleDate: nil),
-                dismissalPolicy: .default
+                dismissalPolicy: .immediate
             )
         }
     }

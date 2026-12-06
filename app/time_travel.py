@@ -14,6 +14,7 @@ from .rclone_args import (
     assert_safe_rclone_config,
     rclone_subprocess_env,
 )
+from .rclone_bounded import RcloneOutputTooLarge, bounded_rclone_capture
 from .recovery_points import (
     MAX_BROWSE_ITEMS,
     REMOTE_TIMEOUT_SECONDS,
@@ -257,13 +258,25 @@ def _read_point_text(
         _ensure_safe_rclone_config()
         target = _join(root, rel)
         try:
-            completed = run(
-                ["rclone", "cat", "--", target],
-                env=rclone_subprocess_env(),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=REMOTE_TIMEOUT_SECONDS,
-            )
+            if run is subprocess.run:
+                completed = bounded_rclone_capture(
+                    ["rclone", "cat", "--", target],
+                    max_bytes=MAX_FILE_BYTES,
+                    timeout=REMOTE_TIMEOUT_SECONDS,
+                    text=False,
+                )
+            else:
+                completed = run(
+                    ["rclone", "cat", "--", target],
+                    env=rclone_subprocess_env(),
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    timeout=REMOTE_TIMEOUT_SECONDS,
+                )
+        except RcloneOutputTooLarge:
+            raise RecoveryPointError(
+                "Datei ist für den Vergleich zu groß (max. 1 MiB)"
+            ) from None
         except subprocess.TimeoutExpired as exc:
             raise RecoveryPointError(
                 "Datei im Recovery-Punkt hat das Zeitlimit überschritten"

@@ -85,6 +85,7 @@ struct DataPathsScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .sicherpfadGlassScreen()
         .navigationTitle("Datenwege")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
@@ -285,6 +286,7 @@ struct JobsScreen: View {
             }
         }
         .listStyle(.insetGrouped)
+        .sicherpfadGlassScreen()
         .navigationTitle("Jobs")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {

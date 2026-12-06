@@ -20,6 +20,7 @@
 - Planvorschau und Dry-Run vor produktiven Änderungen
 - Per-Pair-Logs, indexierte Pair-Historie, Job-Historie und Live-Fortschritt
 - Read-only `rclone check`, Diagnosebereich und Speicherübersicht
+- Cloud-Umzug in Web und iPhone-App mit vollständigem Inhaltsvergleich nach dem Kopieren
 - Pair-Filter, zentrale Filterdatei, Tuning und optionale Backup-Verzeichnisse
 - Native APNs-Fehlerbenachrichtigungen mit dauerhafter Outbox, Deduplizierung und Retry
 - Automatische Log-/Datenbankaufbewahrung
@@ -75,7 +76,7 @@ Tastaturkürzel: `Strg/Cmd + S` speichert offene Konfigurations- bzw. Filteränd
 
 Mehrere der folgenden Funktionen brauchen Rechte, die die Standard-Units nicht vergeben; die nötigen Drop-ins stehen unter [Privilegierte Erweiterungen freischalten](#privilegierte-erweiterungen-freischalten).
 
-- Der Notfall-Lockdown (Panik-Knopf) beendet laufende Läufe, pausiert den Scheduler für 31 Tage, versucht die Mountpoints aktiver Datenwege mit `require_mountpoint` schreibgeschützt neu einzuhängen und meldet alle Sitzungen ab. Auslösen und Aufheben verlangen das aktuelle Passwort. Beim Aufheben nennt die Antwort die nötigen `mount -o remount,rw`-Befehle und führt sie absichtlich nicht selbst aus.
+- Der Notfall-Lockdown (Panik-Knopf) beendet laufende Läufe, pausiert den Scheduler für 31 Tage, versucht die Mountpoints aktiver Datenwege mit `require_mountpoint` schreibgeschützt neu einzuhängen und meldet alle Sitzungen ab. Auslösen und Aufheben verlangen das aktuelle Passwort. Sicherpfad zeigt bei Bedarf die nötigen `mount -o remount,rw`-Befehle an. Der Lockdown bleibt aktiv, bis beim erneuten Aufheben die betroffenen Dateisysteme als korrekt eingehängt und beschreibbar geprüft wurden.
 - Die PBS-Ansicht zeigt Belegung und Dedup-Faktor des Datastores. Die Wartungsdrossel stellt fällige rclone-Läufe des Schedulers zurück, solange auf dem PBS Garbage Collection oder Verify läuft; manuelle Läufe bleiben unberührt. Ist die PBS-API nicht erreichbar, gilt die Drossel als inaktiv (fail-open), damit Backups nicht dauerhaft warten.
 - Der QEMU-Boot-Drill holt das jüngste VM-Disk-Image einer PBS-Gruppe als temporäre Raw-Datei zurück (kein ZFS-Klon), startet es headless und gilt als bestanden, sobald der QEMU Guest Agent auf einen Ping antwortet. Der Arbeitsbereich wird in jedem Fall gelöscht, die Konsolenausgabe steht in der Job-Zusammenfassung. Abbruch und Lockdown beenden auch das Zurückholen des Images. Arbeitsbereiche, die ein hart beendeter Lauf hinterlassen hat, löscht der nächste Lauf zu Beginn (`stale_cleaned` in der Zusammenfassung).
 - Der Cloud-Bitrot-Scrub zieht eine Stichprobe aus den Cloud-Dateien, die noch keine Baseline haben oder seit `rotation_days` ungeprüft sind, die ältesten zuerst. Er bildet ihre SHA-256, vergleicht sie mit einer lokalen Baseline-Tabelle und alarmiert, wenn der Hash einer Datei mit unveränderter Größe und Änderungszeit abweicht. Die Limits in `backup.bitrot_scrub` halten den Egress klein.
@@ -84,7 +85,7 @@ Mehrere der folgenden Funktionen brauchen Rechte, die die Standard-Units nicht v
 - Mit `zfs_snapshot: true` (nur bei `direction: push`) liest rclone aus `<Mountpoint>/.zfs/snapshot/<Name>/…` statt aus dem laufenden Dateisystem. Der Snapshot wird nach dem Lauf wieder zerstört. Eigene Snapshots (`sicherpfad-…`) desselben Datasets, die älter als 24 Stunden sind, stammen aus abgebrochenen Läufen; sie werden vor dem neuen Snapshot zerstört.
 - Das S3-Object-Lock-Siegel liest die S3-Zugangsdaten aus der rclone-Konfiguration und fragt je Bucket `?object-lock` und `?versioning` per SigV4 ab. Es stuft jeden Bucket als `immutable`, `versioned`, `unprotected` oder `unknown` ein; aktives Object Lock ohne Standardregel heißt `lock_no_default`. `crypt`- oder `alias`-Remotes über S3 löst es nicht auf.
 - Bisync benennt Konfliktkopien nach ihrer Herkunft (`datei.conflict-path1-1` aus der Cloud, `datei.conflict-path2-1` von lokal). Die Konfliktauflösung behält je Datei die Fassung von Seite 1 (Cloud, path1), Seite 2 (lokal) oder beide. Ist die Herkunft nicht eindeutig, etwa bei mehreren Kopien einer Seite oder alten `conflict3`-Kopien, geht nur „Beide behalten“. Wer dabei Kopien löscht, bestätigt mit dem Passwort.
-- Nach einem Dry-Run listet die Änderungsmatrix die geplanten Änderungen, und einzelne Pfade lassen sich vor dem produktiven Lauf abwählen. Bei bisync geht das nicht, weil eine geänderte Filtermenge einen Resync erzwingen würde.
+- Nach einem Dry-Run listet die Änderungsmatrix die geplanten Änderungen. Ein produktiver Start aus der Matrix setzt einen erfolgreichen Probelauf mit vollständiger Matrix und unveränderter Konfiguration voraus. Einzelne Pfade lassen sich abwählen. Bei bisync würde eine geänderte Filtermenge einen Resync erzwingen, deshalb sind Abwahlen dort gesperrt.
 - Der Restore-Diff vergleicht eine Datei im Staging zeilenweise mit der Live-Datei des Datenwegs. Er akzeptiert UTF-8-Textdateien bis 1 MiB und vergleicht höchstens die ersten 5000 Zeilen.
 - Der VPN-Sensor zeigt den WireGuard-Status (`wg show` braucht `CAP_NET_ADMIN`), den Tailscale-Status und TCP-Probes zu den Zielen aus `backup.vpn_probes`.
 - Die Bandbreiten-Heatmap wertet die Laufhistorie nach Wochentag und Stunde aus und schlägt für Zeitpläne mit fester Stunde ein besseres Fenster vor. Ein Vorschlag verschiebt nur die Stunde, nie die Häufigkeit, und wirkt erst, wenn der Zeitplan gespeichert wird.
@@ -98,6 +99,16 @@ Alpine verwendet vorab erzeugte Bindungen für die Weboberfläche. Die Content-S
 Unter [`ios/`](ios/) liegt eine dependency-freie SwiftUI-App ab iOS 17. Sie bietet das verdichtete Lagebild, lokale/cloudseitige Kopien mit Dateizahl und Größe, Jobs, Live-Fortschritt samt Watchdog-Status und Abbruch, Laufhistorie mit Logs und sicherem Retry, getrennte Datenwege, Push-Diagnose, Scheduler-Wartungsfenster, Systemdiagnose und PBS-Starts. Das native Recovery Center ergänzt Offline-Notfallkarte, selektive Staging-Restores, verschlüsselte Übergabe, Schutzkalender und Serverprofile ohne Passwortspeicherung. Widget, Live Activity, Siri-Kurzbefehle und interaktive Fehler-Pushs bilden eigene iOS-Systemoberflächen. Seltene oder riskante Aktionen öffnen in nativen Detailansichten und Bestätigungsdialogen.
 
 Das Xcode-Projekt wird mit XcodeGen erzeugt. Ohne eigenen Mac übernimmt Codemagic Build, Signierung, native App-Store-Screenshots und den Upload zu App Store Connect; GitHub Actions kompiliert und testet jede iOS-Änderung mit Xcode 26. Einrichtung, Sicherheitsmodell und den nativen Funktionsumfang beschreibt [`ios/README.md`](ios/README.md). [Support](https://oliverzimmermann1986-debug.github.io/Rclone/) und [Datenschutz](https://oliverzimmermann1986-debug.github.io/Rclone/datenschutz.html) werden ohne Tracking über GitHub Pages bereitgestellt.
+
+## Cloud-Umzug
+
+Im Web findest du **Cloud-Umzug** im Lagebild unter **Weitere Aktionen**. Auf dem iPhone steht er unter **Mehr**. Wähle zwei direkt konfigurierte Cloud-Verbindungen, die Quelle und einen Zielordner. Sicherpfad kopiert die Inhalte einmalig und zeigt das Ergebnis unter **Läufe**. Vorhandene Zieldateien und die Quelle bleiben erhalten. Bei einem Konflikt endet der Lauf mit einem Fehler. Zur Inhaltsprüfung liest Sicherpfad die Dateien beider Seiten vollständig über rclone. Je nach Anbieter kann das zusätzlichen Cloud-Datenverkehr verursachen.
+
+## Wiederherstellungssuche, Teilwiederholung und Schutzbericht
+
+- Unter **Retten → Dateien zurückholen** durchsucht die Dateisuche lokale und Cloud-Stände des gewählten Datenwegs. Sie zeigt vollständig, teilweise und nicht durchsuchte Stände an. **Weitere Treffer suchen** setzt die Suche im aktuellen oder nächsten Stand fort. **Für Restore auswählen** übernimmt die Datei in die Auswahl für das Staging.
+- Unter **Läufe** bieten fehlgeschlagene Sicherungen bei unveränderter Konfiguration eine Teilwiederholung an, wenn die fehlgeschlagenen Datenwege von den übrigen unabhängig sind. Ein Probelauf bleibt ein Probelauf. Ein Teillauf wird separat protokolliert.
+- Der **Schutzbericht der letzten sieben Tage** unter **Retten** vergleicht die Laufzahlen mit den vorherigen sieben Tagen und zeigt überfällige Sicherungen, offene Befunde und in den nächsten 48 Stunden ablaufende Restore-Nachweise. Der Bericht wird beim Abruf erstellt und kann als JSON heruntergeladen werden.
 
 ## Restore-Stichprobe: 19/20 oder 20/20
 
@@ -161,6 +172,7 @@ wöchentlichen Termin über die siebentägige Frist verschieben.
 ## Proxmox-Betrieb
 
 Empfohlen ist ein eigener, möglichst unprivilegierter Debian-/Ubuntu-LXC oder eine kleine VM. Die Anwendung benötigt keine Docker- oder Nesting-Funktion. Für typische Installationen genügen 1–2 vCPU und 512 MiB bis 1 GiB RAM; große Remotes, viele parallele Transfers oder `--fast-list` benötigen entsprechend mehr Speicher.
+Der Installer setzt Python ab 3.11 und rclone ab 1.76.0 voraus und bricht bei älteren Paketversionen ab. Bestehende Installationen müssen beide Laufzeiten ebenfalls aktualisieren.
 
 Bei LXC-Bind-Mounts müssen drei Ebenen zusammenpassen:
 
@@ -363,7 +375,12 @@ Danach können neue Remotes in der Webversion und iPhone-App unter **System →
 Neues Remote einbinden** sowie direkt in der Cloud-Ordnerauswahl eingerichtet
 werden. pCloud, Google Drive, WebDAV und OneDrive stehen oben in der
 Anbieterauswahl; weitere Anbieter stammen aus der installierten rclone-Version.
-Der Assistent fragt die erforderlichen Angaben schrittweise ab. Cloud-Anmeldungen
+Der Assistent fragt die erforderlichen Angaben schrittweise ab. Die
+Remote-Konfiguration wird serverseitig über einen nur für den Dienstbenutzer
+erreichbaren Unix-Socket an rclone übergeben; die Einrichtung benötigt daher
+einen Unix-Server. Der Browser-Helfer erhält OAuth-Daten über seine
+Prozessumgebung statt über sichtbare Startargumente.
+Cloud-Anmeldungen
 verwenden die von rclone angezeigte Autorisierung auf einem Rechner mit Browser
 und installiertem rclone; das Ergebnis wird anschließend im Assistenten
 eingefügt. Je nach Anbieter sind eigene OAuth-Client-Zugangsdaten erforderlich.
@@ -652,6 +669,10 @@ sudo -u rclone-sync /opt/rclone-sync/venv/bin/python -m app.cli db-maintenance -
 sudo systemctl start rclone-sync.service
 ```
 
+`bootstrap-export` und `bootstrap-restore` fragen die Passphrase verdeckt ab.
+Für automatisierte Aufrufe kann `--passphrase-fd <Nummer>` die Passphrase
+als UTF-8-Zeile aus einem bereitgestellten Dateideskriptor lesen.
+
 ## API
 
 Alle `/api/*`-Endpunkte benötigen eine gültige Session. Schreibende Methoden benötigen zusätzlich den CSRF-Header der Weboberfläche. Die Konfigurations- und Filter-APIs verlangen aktuelle Revisionen.
@@ -700,6 +721,7 @@ Wichtige Endpunkte:
 - `GET /api/jobs/versions/preview`
 - `POST /api/jobs/versions/prune` – verlangt Passwort
 - `GET /api/jobs/{id}/preflight`
+- `POST /api/jobs/{id}/preflight/run` – produktiver Start aus einer vollständigen Änderungsmatrix mit `expected_revision` und optionalen `exclude_paths`. Für ältere Probeläufe ohne bestätigtes Protokollformat zuerst einen neuen Probelauf ausführen.
 - `GET /api/pairs/{name}/conflicts`
 - `POST /api/pairs/{name}/conflicts/resolve` – Löschen von Kopien verlangt Passwort
 - `GET /api/recovery/staging/{id}/diff?path=`
@@ -766,7 +788,7 @@ bereitgestelltes `gpg`. Fehlt es, bricht der Build ab; vor der Herkunftsprüfung
 wird kein `brew install` mehr ausgeführt. Build-Image und GPG-Bereitstellung sind
 Teil der externen Runner-Vertrauensbasis.
 
-CI prüft Python 3.10 bis 3.13. Lokal nach Installation von
+CI prüft Python 3.11 bis 3.13. Lokal nach Installation von
 `requirements-dev.txt`:
 
 ```bash
@@ -821,8 +843,8 @@ Dateiinhalte ein.
 
 ### Ransomware-Canary, SQLite-Online-Backup, Cloud-Egress-Wächter und Zeitreise-Browser
 
-- **Ransomware- & Canary-Früherkennung (`backup.ransomware_guard`, `/api/security/*`)**: Prüft vor produktiven `push`-/`bisync`-Läufen optional initialisierte Canary-Dateien (`canary_file`, SHA-256) und verdächtige Ransomware-Dateiendungen. Bei Befund wird der Datenweg quarantänisiert und optional der Notfall-Lockdown (`auto_lockdown`) ausgelöst.
-- **Applikationskonsistente SQLite-Sicherung (`sqlite_backup: true`)**: Erzeugt vor `push`-/`bisync`-Läufen per SQLite Online-Backup-API (`sqlite3.Connection.backup`) konsistente Kopien lokaler `.sqlite`/`.sqlite3`/`.db`-Datenbanken unter `.sicherpfad-sqlite/`, ohne laufende Dienste anzuhalten.
+- **Ransomware- & Canary-Früherkennung (`backup.ransomware_guard`, `/api/security/*`)**: Prüft vor produktiven `push`-/`bisync`-Läufen optional initialisierte Canary-Dateien (`canary_file`, SHA-256) und verdächtige Ransomware-Dateiendungen. Bei Befund oder unvollständigem Scan wird der Datenweg quarantänisiert; die Quarantäne sperrt auch `copy` und QuickSync. Der optionale Notfall-Lockdown (`auto_lockdown`) bleibt separat konfigurierbar. Der Dateiscan stoppt standardmäßig nach 50.000 Verzeichniseinträgen und blockiert dann den Lauf; `backup.ransomware_guard.max_scan_entries` kann bis 10.000.000 erhöht und je Datenweg überschrieben werden.
+- **Applikationskonsistente SQLite-Sicherung (`sqlite_backup: true`)**: Erzeugt vor `push`-/`bisync`-Läufen per SQLite Online-Backup-API (`sqlite3.Connection.backup`) konsistente Kopien lokaler `.sqlite`/`.sqlite3`/`.db`-Datenbanken unter `.sicherpfad-sqlite/`, ohne laufende Dienste anzuhalten. Bei unlesbaren, austauschbaren oder nur teilweise geprüften Quellen wird der Lauf gestoppt; vorhandene Snapshots werden dann nicht ausgedünnt.
 - **Cloud-Speicher-, Prognose- & Egress-Wächter (`backup.transfer_budget`, `/api/storage/quota`)**: Kombiniert `rclone about` mit einer 30-Tage-Wachstumsprognose (`days_until_full`) und überwacht das monatliche Upload-/Egress-Volumen inklusive Drosselung optionaler Egress-Jobs (`throttle_optional_jobs`).
 - **Interaktiver Zeitreise-Browser (`/api/recovery/timetravel/*`)**: Rekonstruiert aus dem Live-Ziel (`current`) und den `--backup-dir`-Versionsordnern eine virtuelle Ordneransicht zu einem gewählten Zeitpunkt inklusive Dateiversions-Historie und Zeilen-Diff.
 

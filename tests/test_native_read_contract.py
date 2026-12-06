@@ -563,7 +563,10 @@ def test_native_f14_revision_safety_history_and_run_all_contracts():
     dashboard = (ios_root / "Views" / "DashboardView.swift").read_text(encoding="utf-8")
 
     assert 'post("/api/jobs/definitions/run-all?dry_run=\\(dryRun)")' in api
-    assert "runAllJobDefinitions()" in dashboard
+    protection_home = (ios_root / "Views" / "ProtectionHomeView.swift").read_text(
+        encoding="utf-8"
+    )
+    assert "runAllJobDefinitions(dryRun: dryRun)" in protection_home
     assert "model.runBackup()" not in dashboard
     assert "getJobDefinitions()" not in app_model
     assert "jobDefinitions = newConfig.backup.jobs" in app_model

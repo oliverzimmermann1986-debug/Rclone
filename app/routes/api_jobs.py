@@ -31,9 +31,10 @@ from ..jobs import runtime_state
 from ..jobs.job_lifecycle import BACKUP_KINDS, reconcile_locked_scope
 from ..jobs.logging_scope import JobScopeFilter
 from ..jobs.locks import HeldFileLock, try_file_lock
+from ..jobs.pair_planner import pairs_conflict
 from ..jobs.scheduler import rclone_history_key
 from ..lockdown import is_locked_down
-from ..preflight_matrix import exclude_filter_args
+from ..preflight_matrix import exclude_filter_args, job_matrix
 from ..rclone_args import redact_command_text, rclone_subprocess_env
 from ..restore_evidence import is_partial_restore_summary
 from ..scheduler_control import pause_scheduler, resume_scheduler, scheduler_state
@@ -68,6 +69,7 @@ _ALLOWED_JOB_KINDS = {
     "recovery",
     "pbs",
     "bitrotscrub",
+    "cloudtransfer",
     "bootdrill",
 }
 
@@ -227,18 +229,21 @@ def _run_backup_thread(
             **{
                 key: value
                 for key, value in run_metadata.items()
-                if key != "_request_actor"
+                if not key.startswith("_")
             },
         )
         summary["actor"] = _audit_actor(run_metadata.get("_request_actor"))
         summary["history_keys"] = history_keys
+        partial_retry = run_metadata.get("_partial_retry")
+        if partial_retry:
+            summary["partial_retry"] = partial_retry
         status = _finish_status(summary)
         if status == "cancelled":
             summary.setdefault("error", "Abgebrochen")
             summary["cancelled"] = True
         external_result = (status, summary)
-        _finish_external_result(db, job_id, status, summary)
         logger.info("Backup #%s %s", job_id, status)
+        _finish_external_result(db, job_id, status, summary)
     except Exception as exc:
         if external_result is None:
             worker_error = str(exc)
@@ -456,6 +461,7 @@ def _queue_backup(
     config_revision: str | None = None,
     actor: str = "system",
     exclude_paths: dict[str, list[str]] | None = None,
+    partial_retry_of: int | None = None,
 ) -> dict[str, Any]:
     if is_locked_down():
         raise HTTPException(423, "Lockdown aktiv")
@@ -490,6 +496,11 @@ def _queue_backup(
         raise HTTPException(409, "Backup läuft bereits")
     definition_id = str((definition or {}).get("id") or "") or None
     definition_name = str((definition or {}).get("name") or "") or None
+    partial_retry = None
+    if partial_retry_of is not None:
+        partial_retry = {"of_job_id": partial_retry_of, "definition_id": definition_id}
+        # A subset must not satisfy the scheduler's full-definition success state.
+        definition_id = None
     job_id, scope_lock = _reserve_backup_job(
         "backup",
         attempts=attempts,
@@ -512,6 +523,8 @@ def _queue_backup(
             "exclude_paths": exclude_paths,
             "_request_actor": _audit_actor(actor),
         }
+        if partial_retry:
+            run_metadata["_partial_retry"] = partial_retry
         _audit_best_effort(
             "backup_requested",
             actor=_audit_actor(actor),
@@ -949,6 +962,84 @@ class BackupRunPayload(BaseModel):
     expected_revision: str | None = Field(default=None, min_length=1, max_length=256)
 
 
+@router.post("/{job_id}/preflight/run")
+def run_backup_from_preflight(
+    job_id: int, payload: BackupRunPayload, user: str = Depends(require_auth)
+) -> dict[str, Any]:
+    snapshot, revision = get_config().snapshot_with_revision()
+    if not revision or revision != payload.expected_revision:
+        raise HTTPException(
+            409,
+            "Die Konfiguration wurde seit dem Probelauf geändert. Bitte neu prüfen.",
+        )
+    try:
+        matrix = job_matrix(job_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if matrix["start_blocked_reason"]:
+        raise HTTPException(409, matrix["start_blocked_reason"])
+    if matrix["config_revision"] != revision:
+        raise HTTPException(
+            409,
+            "Die Konfiguration wurde seit dem Probelauf geändert. Bitte neu prüfen.",
+        )
+
+    reviewed = {pair["name"]: pair for pair in matrix["pairs"]}
+    names = list(reviewed)
+    configured = {
+        pair["name"]
+        for pair in ((snapshot.get("backup") or {}).get("pairs") or [])
+        if isinstance(pair, dict) and pair.get("name") and pair.get("enabled", True)
+    }
+    if not set(names) <= configured:
+        raise HTTPException(
+            409, "Datenwege aus dem Probelauf fehlen in der Konfiguration."
+        )
+    definition = None
+    if matrix["definition_id"]:
+        definition, expected_names = _resolved_definition(
+            snapshot, matrix["definition_id"]
+        )
+        if expected_names != names:
+            raise HTTPException(
+                409, "Die Jobdefinition stimmt nicht mit dem Probelauf überein."
+            )
+
+    for name, paths in payload.exclude_paths.items():
+        pair = reviewed.get(name)
+        if pair is None:
+            raise HTTPException(
+                400, "Ausschlüsse sind nur für geprüfte Datenwege möglich."
+            )
+        if paths and pair["direction"] == "bisync":
+            raise HTTPException(400, "Ausschlüsse sind bei Bi-Sync nicht möglich.")
+        try:
+            exclude_filter_args(paths)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        allowed_paths = {
+            entry["path"]
+            for kind in ("copies", "deletes", "moves", "other")
+            for entry in pair["matrix"][kind]
+        }
+        if not set(paths) <= allowed_paths:
+            raise HTTPException(
+                400, "Ausschlüsse sind nur für angezeigte Pfade möglich."
+            )
+
+    return _queue_backup(
+        dry_run=False,
+        pairs_filter=names,
+        definition=definition,
+        config_snapshot=snapshot,
+        config_revision=revision,
+        exclude_paths=payload.exclude_paths or None,
+        **_request_actor_args(user),
+    )
+
+
 @router.post("/backup/run")
 def run_backup(
     dry_run: bool = Query(False),
@@ -1351,8 +1442,10 @@ def backup_progress() -> dict[str, Any]:
         "restoretest": db.job_running("restoretest"),
         "pbs": db.job_running("pbs"),
         "bitrotscrub": db.job_running("bitrotscrub"),
+        "cloudtransfer": db.job_running("cloudtransfer"),
         "bootdrill": db.job_running("bootdrill"),
     }
+    running = running or current_status["cloudtransfer"]
     if not running or state.get("status") != "running":
         last = db.job_list(kind="backup", limit=1)
         return _redact_result(
@@ -1925,9 +2018,62 @@ def cleanup_failed_jobs(user: str = Depends(require_auth)) -> dict[str, Any]:
     return {"ok": True, "deleted": deleted}
 
 
+def _failed_retry_pairs(
+    previous: dict[str, Any], snapshot: dict[str, Any], definition: dict[str, Any]
+) -> list[str]:
+    summary = previous.get("summary")
+    results = summary.get("pairs") if isinstance(summary, dict) else None
+    if not isinstance(results, list) or not results:
+        return []
+    configured = {
+        pair["name"]: pair
+        for pair in definition_pairs(snapshot, definition)
+        if pair.get("enabled", True) and pair.get("name")
+    }
+    failed = set()
+    seen = set()
+    for row in results:
+        if not isinstance(row, dict):
+            return []
+        name = row.get("name")
+        if (
+            not isinstance(name, str)
+            or name not in configured
+            or name in seen
+            or row.get("excluded_paths")
+        ):
+            return []
+        seen.add(name)
+        if row.get("ok") is False and not row.get("cancelled"):
+            failed.add(name)
+    if not summary.get("partial_retry") and seen != set(configured):
+        return []
+    omitted = configured.keys() - failed
+    if not omitted or any(
+        pairs_conflict(configured[name], configured[other])
+        for name in failed
+        for other in omitted
+    ):
+        return []
+    return [name for name in configured if name in failed]
+
+
+def _retry_definition_id(previous: dict[str, Any], *, failed_only: bool) -> str:
+    definition_id = previous.get("definition_id")
+    summary = previous.get("summary")
+    if not definition_id and failed_only and isinstance(summary, dict):
+        partial = summary.get("partial_retry")
+        if isinstance(partial, dict):
+            definition_id = partial.get("definition_id")
+    return str(definition_id or "").strip()
+
+
 @router.post("/{job_id}/retry")
 def retry_job(
-    job_id: int, dry_run: bool = Query(False), user: str = Depends(require_auth)
+    job_id: int,
+    dry_run: bool = Query(False),
+    user: str = Depends(require_auth),
+    failed_only: bool = False,
 ) -> dict[str, Any]:
     previous = get_db().job_get(job_id)
     if not previous:
@@ -1944,7 +2090,7 @@ def retry_job(
             409,
             "Nur definitionsbasierte Sicherungsjobs können sicher wiederholt werden",
         )
-    definition_id = str(previous.get("definition_id") or "").strip()
+    definition_id = _retry_definition_id(previous, failed_only=failed_only)
     previous_revision = str(previous.get("config_revision") or "").strip()
     if not definition_id or not previous_revision:
         raise HTTPException(
@@ -1959,6 +2105,12 @@ def retry_job(
             "Die Konfiguration wurde seit diesem Lauf geändert. Bitte Job neu planen und bewusst starten.",
         )
     definition, pair_names = _resolved_definition(snapshot, definition_id)
+    if failed_only:
+        pair_names = _failed_retry_pairs(previous, snapshot, definition)
+        if not pair_names:
+            raise HTTPException(
+                409, "Keine fehlgeschlagenen Datenwege separat wiederholbar"
+            )
     dry_run = bool(
         dry_run
         or previous.get("dry_run")
@@ -1970,6 +2122,7 @@ def retry_job(
         definition=definition,
         config_snapshot=snapshot,
         config_revision=current_revision,
+        **({"partial_retry_of": job_id} if failed_only else {}),
         **_request_actor_args(user),
     )
     _audit_best_effort(
@@ -1980,6 +2133,7 @@ def retry_job(
             "new_job_id": result.get("job_id"),
             "definition_id": definition_id,
             "dry_run": dry_run,
+            "failed_only": failed_only,
         },
     )
     return {**result, "retry_of_job_id": job_id}
@@ -1996,6 +2150,7 @@ def status_current() -> dict[str, Any]:
             "restoretest": db.job_running("restoretest"),
             "pbs": db.job_running("pbs"),
             "bitrotscrub": db.job_running("bitrotscrub"),
+            "cloudtransfer": db.job_running("cloudtransfer"),
             "bootdrill": db.job_running("bootdrill"),
         }
     )
@@ -2006,6 +2161,21 @@ def job_detail(job_id: int) -> dict[str, Any]:
     job = get_db().job_get(job_id)
     if not job:
         raise HTTPException(404, "Nicht gefunden")
+    if (
+        job.get("kind") == "backup"
+        and job.get("status") in {"error", "cancelled", "stale"}
+        and (definition_id := _retry_definition_id(job, failed_only=True))
+    ):
+        snapshot, revision = get_config().snapshot_with_revision()
+        if revision and revision == job.get("config_revision"):
+            try:
+                definition, _ = _resolved_definition(snapshot, definition_id)
+            except HTTPException:
+                pass
+            else:
+                job["retry_failed_pairs"] = _failed_retry_pairs(
+                    job, snapshot, definition
+                )
     return _redact_result(job)
 
 
@@ -2032,6 +2202,141 @@ def job_log(job_id: int, tail: int = 500) -> dict[str, str]:
         return {"log": "\n".join(text.splitlines()[-tail:]) + ("\n" if text else "")}
     except OSError as exc:
         return {"log": f"<Fehler: {exc}>"}
+
+
+_LIVE_LOG_TAIL_BYTES = 1024 * 1024
+_LIVE_LOG_READ_BYTES = 64 * 1024
+_LIVE_LOG_LINE_BYTES = 256 * 1024
+
+
+def _redact_live_log_lines(
+    pending: bytes, raw: bytes, discard_line: bool, *, final: bool
+) -> tuple[list[str], bytes, bool]:
+    """Redact complete log lines across read boundaries, with bounded buffering."""
+    lines = (pending + raw).split(b"\n")
+    pending = lines.pop()
+    if final and (pending or discard_line):
+        lines.append(pending)
+        pending = b""
+    redacted = []
+    for index, line in enumerate(lines):
+        is_final_fragment = (
+            final and index == len(lines) - 1 and not raw.endswith(b"\n")
+        )
+        if discard_line or len(line) > _LIVE_LOG_LINE_BYTES:
+            redacted.append("<Unvollständige oder überlange Logzeile ausgelassen>\n")
+            discard_line = False
+        else:
+            text = redact_command_text(line.decode("utf-8", errors="replace"))
+            redacted.append(text if is_final_fragment else text + "\n")
+    if discard_line or len(pending) > _LIVE_LOG_LINE_BYTES:
+        return redacted, b"", True
+    return redacted, pending, False
+
+
+@router.get("/{job_id}/log/stream")
+async def job_log_stream(
+    job_id: int, request: Request, tail: int = 500
+) -> StreamingResponse:
+    """Server-Sent Events für Live-Log-Streaming im Job-Detailmodal."""
+    tail = max(1, min(int(tail or 500), 2000))
+    job = get_db().job_get(job_id)
+    if not job:
+        raise HTTPException(404, "Job nicht gefunden")
+
+    async def event_generator():
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if not session_user(token):
+            return
+        logs_dir = Path(
+            get_config().get("paths", "logs_dir", default="/opt/rclone-sync/logs")
+        ).resolve()
+        offset = 0
+        sent_initial = False
+        identity = None
+        pending = b""
+        discard_line = False
+        while True:
+            if not session_user(token) or await request.is_disconnected():
+                break
+            current = get_db().job_get(job_id)
+            if not current:
+                break
+            status = str(current.get("status") or "")
+            running = status == "running"
+            log_file = current.get("log_file")
+            path = Path(log_file).resolve() if log_file else None
+            valid_file = bool(
+                path is not None and is_relative_to(path, logs_dir) and path.is_file()
+            )
+            has_more = False
+            if valid_file and path is not None:
+                try:
+                    with path.open("rb") as handle:
+                        info = os.fstat(handle.fileno())
+                        current_identity = (path, info.st_dev, info.st_ino)
+                        size = info.st_size
+                        reset = identity != current_identity or size < offset
+                        if reset:
+                            identity = current_identity
+                            pending = b""
+                            offset = max(0, size - _LIVE_LOG_TAIL_BYTES)
+                            discard_line = False
+                            if offset:
+                                handle.seek(offset - 1)
+                                discard_line = handle.read(1) != b"\n"
+                        handle.seek(offset)
+                        limit = _LIVE_LOG_TAIL_BYTES if reset else _LIVE_LOG_READ_BYTES
+                        raw = handle.read(min(size - offset, limit))
+                    offset += len(raw)
+                    has_more = bool(raw) and offset < size
+                    lines, pending, discard_line = _redact_live_log_lines(
+                        pending, raw, discard_line, final=not running and not has_more
+                    )
+                    if reset or lines:
+                        sent_initial = True
+                        frame = json.dumps(
+                            {
+                                "reset": reset,
+                                "chunk": "".join(lines[-tail:] if reset else lines),
+                                "running": running,
+                                "status": status,
+                            },
+                            ensure_ascii=False,
+                        )
+                        yield f"data: {frame}\n\n"
+                except OSError:
+                    pass
+            elif not sent_initial:
+                sent_initial = True
+                frame = json.dumps(
+                    {"reset": True, "chunk": "", "running": running, "status": status},
+                    ensure_ascii=False,
+                )
+                yield f"data: {frame}\n\n"
+
+            if not running and has_more:
+                continue
+            if not running:
+                done_frame = json.dumps(
+                    {"done": True, "running": False, "status": status},
+                    ensure_ascii=False,
+                )
+                yield f"data: {done_frame}\n\n"
+                break
+
+            yield ": keep-alive\n\n"
+            await asyncio.sleep(0.8)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 
 @router.get("/{job_id}/log/download")

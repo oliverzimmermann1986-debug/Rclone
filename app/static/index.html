@@ -11,8 +11,9 @@
   <link rel="apple-touch-icon" href="/static/app-icon-1024.png?v=__APP_VERSION__">
   <link rel="stylesheet" href="/static/style.css?v=__APP_VERSION__">
   <link rel="stylesheet" href="/static/workspace.css?v=__APP_VERSION__">
+  <link rel="stylesheet" href="/static/glass.css?v=__APP_VERSION__">
 </head>
-<body x-data="app()" @keydown.escape.window="closeOverlays()" @keydown.tab.window="trapDialogFocus($event)" @focusin.window="enforceActiveDialogFocus($event)">
+<body class="glass-workspace" x-data="app()" @keydown.escape.window="closeOverlays()" @keydown.tab.window="trapDialogFocus($event)" @focusin.window="enforceActiveDialogFocus($event)">
   <a class="skip-link" href="#main-content">Zum Hauptinhalt</a>
   <div class="sr-only" role="status" aria-live="polite" aria-atomic="true" x-text="liveMessage"></div>
   <div class="app-shell console-shell">
@@ -111,9 +112,9 @@
           <span><strong x-text="'Lockdown aktiv seit ' + formatDateTime(lockdownState.since) + ' (' + (lockdownState.reason || 'ohne Grund') + ', ausgelöst von ' + (lockdownState.actor || 'unbekannt') + ')'"></strong><small>Neue Läufe sind gesperrt, die Automatik ist pausiert.</small></span>
           <button class="button danger small" @click="releaseLockdown()">Lockdown aufheben</button>
         </div>
-        <div class="alert info lockdown-steps" x-show="lockdownSteps.length" role="status" x-cloak>
+        <div class="alert info lockdown-steps" x-show="lockdownSteps.length || lockdownMounts.length" role="status" x-cloak>
           <span class="alert-icon" aria-hidden="true">i</span>
-          <div class="stack"><span><strong>Schreibschutz von Hand zurücknehmen</strong><small>Diese Mounts wurden beim Lockdown schreibgeschützt eingehängt. Führe die Befehle als root auf dem Server aus, sobald die Ursache geklärt ist.</small></span><pre class="code-block" x-text="lockdownSteps.join('\n')"></pre><div class="button-row"><button class="button secondary small" @click="copyLockdownSteps()">Befehle kopieren</button><button class="button ghost small" @click="lockdownSteps = []">Hinweis ausblenden</button></div></div>
+          <div class="stack"><span><strong>Schreibschutz von Hand zurücknehmen</strong><small>Diese Mounts wurden beim Lockdown schreibgeschützt eingehängt. Der Lockdown bleibt aktiv. Prüfe die Mounts, führe die Befehle nach Klärung der Ursache als root aus und fordere danach das Aufheben erneut an.</small></span><ul x-show="lockdownMounts.length"><template x-for="mount in lockdownMounts" :key="mount.mountpoint"><li x-text="mount.mountpoint + ': ' + mount.reason"></li></template></ul><pre class="code-block" x-show="lockdownSteps.length" x-text="lockdownSteps.join('\n')"></pre><div class="button-row"><button class="button secondary small" x-show="lockdownSteps.length" @click="copyLockdownSteps()">Befehle kopieren</button><button class="button ghost small" @click="lockdownSteps = []; lockdownMounts = []">Hinweis ausblenden</button></div></div>
         </div>
         <div class="alert info preflight-callout" x-show="lastDryRun" role="status" x-cloak>
           <span class="alert-icon" aria-hidden="true">i</span>
@@ -146,6 +147,7 @@
                 <div class="console-action-menu-items">
               <button class="button secondary" @click="loadPlan(true)" :disabled="pending.plan || startBlocked()" x-text="pending.plan ? 'Plan wird geladen…' : 'Plan prüfen'"></button>
               <button class="button secondary" @click="openQuick()">Quick-Sync</button>
+              <button class="button secondary" @click="openCloudTransfer()">Cloud-Umzug</button>
               <button class="button danger" @click="openLockdown()" :disabled="lockdownState.active">Notfall-Lockdown</button>
                 </div>
               </details>
@@ -213,7 +215,7 @@
             <div class="table-scroll responsive-table-wrap" x-show="storagePairs().length" tabindex="0" aria-label="Übersicht der Sicherungskopien">
               <table class="table copy-table responsive-table">
                 <thead><tr><th>Datenweg</th><th>Lokaler Ordner</th><th>Cloud-Ordner</th><th>Dateien</th><th>Größe</th><th>Messalter</th><th>Wiederherstellung</th></tr></thead>
-                <tbody><template x-for="entry in storagePairs()" :key="entry.name"><tr><td data-label="Datenweg"><strong x-text="entry.name"></strong></td><td data-label="Lokaler Ordner"><button class="path-copy mono" @click="copyPath(copyFolder(entry, 'local'))" :disabled="!copyFolder(entry, 'local')" :aria-label="'Lokalen Pfad kopieren: ' + (copyFolder(entry, 'local') || 'nicht verfügbar')" :title="copyPathTitle(copyFolder(entry, 'local'))" x-text="copyFolder(entry, 'local')"></button><small class="error-text" x-show="copySideError(entry, 'local')" x-text="copySideError(entry, 'local')"></small></td><td data-label="Cloud-Ordner"><button class="path-copy mono" @click="copyPath(copyFolder(entry, 'cloud'))" :disabled="!copyFolder(entry, 'cloud')" :aria-label="'Cloud-Pfad kopieren: ' + (copyFolder(entry, 'cloud') || 'nicht verfügbar')" :title="copyPathTitle(copyFolder(entry, 'cloud'))" x-text="copyFolder(entry, 'cloud')"></button><small class="error-text" x-show="copySideError(entry, 'cloud')" x-text="copySideError(entry, 'cloud')"></small></td><td data-label="Dateien" x-text="copyMetric(entry, 'count')"></td><td data-label="Größe"><span x-text="copyMetric(entry, 'bytes')"></span><span class="copy-delta" x-show="copyDelta(entry)" :title="'Bestandsgröße: ' + formatBytes(copyDelta(entry)?.source || 0) + ' · Zielgröße: ' + formatBytes(copyDelta(entry)?.target || 0)"><span><i :style="`width:${copyDelta(entry)?.sourceWidth || 0}%`"></i></span><small x-text="copyDelta(entry)?.coverage + '% Ziel/Quelle'"></small></span></td><td data-label="Messalter" x-text="copyMetric(entry, 'age')"></td><td data-label="Wiederherstellbarkeit"><span class="badge restore-evidence" :class="restoreEvidence(entry).state" :title="restoreEvidence(entry).title" role="status" x-text="restoreEvidenceLabel(entry)"></span> <span class="badge compact" x-show="!['n/a', '—'].includes(objectLockBadge(entry).label)" :class="objectLockBadge(entry).tone" :title="objectLockBadge(entry).title"><span class="sr-only">Unveränderlichkeit: </span><span x-text="objectLockBadge(entry).label"></span><span class="sr-only" x-text="' – ' + objectLockBadge(entry).title"></span></span></td></tr></template></tbody>
+                <tbody><template x-for="entry in storagePairs()" :key="entry.name"><tr><td data-label="Datenweg"><strong x-text="entry.name"></strong></td><td data-label="Lokaler Ordner"><button class="path-copy mono" @click="copyPath(copyFolder(entry, 'local'))" :disabled="!copyFolder(entry, 'local')" :aria-label="'Lokalen Pfad kopieren: ' + (copyFolder(entry, 'local') || 'nicht verfügbar')" :title="copyPathTitle(copyFolder(entry, 'local'))" x-text="copyFolder(entry, 'local')"></button><small class="error-text" x-show="copySideError(entry, 'local')" x-text="copySideError(entry, 'local')"></small></td><td data-label="Cloud-Ordner"><button class="path-copy mono" @click="copyPath(copyFolder(entry, 'cloud'))" :disabled="!copyFolder(entry, 'cloud')" :aria-label="'Cloud-Pfad kopieren: ' + (copyFolder(entry, 'cloud') || 'nicht verfügbar')" :title="copyPathTitle(copyFolder(entry, 'cloud'))" x-text="copyFolder(entry, 'cloud')"></button><small class="error-text" x-show="copySideError(entry, 'cloud')" x-text="copySideError(entry, 'cloud')"></small></td><td data-label="Dateien" x-text="copyMetric(entry, 'count')"></td><td data-label="Größe"><span x-text="copyMetric(entry, 'bytes')"></span><small class="copy-delta" x-show="copyDelta(entry)" x-text="copySizeComparison(entry)"></small></td><td data-label="Messalter" x-text="copyMetric(entry, 'age')"></td><td data-label="Wiederherstellbarkeit"><span class="badge restore-evidence" :class="restoreEvidence(entry).state" :title="restoreEvidence(entry).title" role="status" x-text="restoreEvidenceLabel(entry)"></span> <span class="badge compact" x-show="!['n/a', '—'].includes(objectLockBadge(entry).label)" :class="objectLockBadge(entry).tone" :title="objectLockBadge(entry).title"><span class="sr-only">Unveränderlichkeit: </span><span x-text="objectLockBadge(entry).label"></span><span class="sr-only" x-text="' – ' + objectLockBadge(entry).title"></span></span></td></tr></template></tbody>
               </table>
             </div>
             <div class="loading-state compact-loading" x-show="storageState === 'loading'" role="status" aria-live="polite" x-text="storageStatusText()"></div>
@@ -299,9 +301,7 @@
                   </div>
                   <button class="button danger subtle" @click="cancelBackup()">Abbrechen</button>
                 </div>
-                <div class="overall-progress" role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="progress?.total_pairs ? Math.round((progress.done_pairs || 0) * 100 / progress.total_pairs) : null">
-                  <div :style="`width:${progress?.total_pairs ? Math.round((progress.done_pairs || 0) * 100 / progress.total_pairs) : 8}%`"></div>
-                </div>
+                <progress class="overall-progress" max="100" :value="progress?.total_pairs ? Math.round((progress.done_pairs || 0) * 100 / progress.total_pairs) : 8" role="progressbar" aria-label="Gesamtfortschritt" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="progress?.total_pairs ? Math.round((progress.done_pairs || 0) * 100 / progress.total_pairs) : null"></progress>
                 <div class="pair-progress-list">
                   <template x-for="pair in (progress?.pairs || [])" :key="pair.name">
                     <div class="pair-progress-item">
@@ -309,7 +309,7 @@
                         <span><strong x-text="pair.name"></strong><small x-text="statusLabel(pair.status)"></small></span>
                         <span class="mono" x-text="pair.percent !== null && pair.percent !== undefined ? pair.percent + '%' : '—'"></span>
                       </div>
-                      <div class="progress-track" role="progressbar" :aria-label="'Fortschritt ' + pair.name" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="pair.percent ?? (pair.status === 'done' ? 100 : null)"><div :style="`width:${pair.percent || (pair.status === 'done' ? 100 : 4)}%`" :class="pair.status"></div></div>
+                      <progress class="progress-track" max="100" :value="pair.percent || (pair.status === 'done' ? 100 : 4)" :class="pair.status" role="progressbar" :aria-label="'Fortschritt ' + pair.name" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="pair.percent ?? (pair.status === 'done' ? 100 : null)"></progress>
                       <div class="pair-progress-meta"><span x-text="(pair.transferred || '—') + ' / ' + (pair.total || '—')"></span><span x-text="(pair.speed || '—') + ' · ETA ' + (pair.eta || '—')"></span></div>
                       <div class="pair-progress-meta" x-show="pair.last_progress_at || pair.stall_timeout_sec || pair.max_runtime_sec"><span x-show="pair.last_progress_at" x-text="'Letzter echter Fortschritt: ' + formatTs(pair.last_progress_at)"></span><span x-show="pair.stall_timeout_sec" x-text="'Stillstands-Watchdog: ' + formatDur(pair.stall_timeout_sec)"></span><span x-show="pair.max_runtime_sec" x-text="'Maximale Laufzeit: ' + formatDur(pair.max_runtime_sec)"></span></div>
                     </div>
@@ -325,17 +325,17 @@
               </div>
               <div class="resource-row">
                 <div class="resource-label"><span>CPU-Last</span><strong x-text="metricPercent(overview.data?.system?.cpu?.load_percent)"></strong></div>
-                <div class="progress-track" x-show="metricAvailable(overview.data?.system?.cpu?.load_percent)" role="progressbar" aria-label="CPU-Last" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.cpu?.load_percent)"><div :style="`width:${metricWidth(overview.data?.system?.cpu?.load_percent)}%`"></div></div>
+                <progress class="progress-track" max="100" :value="metricWidth(overview.data?.system?.cpu?.load_percent)" x-show="metricAvailable(overview.data?.system?.cpu?.load_percent)" role="progressbar" aria-label="CPU-Last" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.cpu?.load_percent)"></progress>
                 <small x-text="(overview.data?.system?.cpu?.capacity ?? overview.data?.system?.cpu?.count ?? '—') + ' vCPU · Load ' + (overview.data?.system?.cpu?.load_1 ?? '—') + ' · ' + (overview.data?.system?.cpu?.source || 'system')"></small>
               </div>
               <div class="resource-row">
                 <div class="resource-label"><span>Arbeitsspeicher</span><strong x-text="metricPercent(overview.data?.system?.memory?.percent_used)"></strong></div>
-                <div class="progress-track" x-show="metricAvailable(overview.data?.system?.memory?.percent_used)" role="progressbar" aria-label="Arbeitsspeicher-Auslastung" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.memory?.percent_used)"><div :style="`width:${metricWidth(overview.data?.system?.memory?.percent_used)}%`" :class="metricWidth(overview.data?.system?.memory?.percent_used) >= 90 && 'error'"></div></div>
+                <progress class="progress-track" max="100" :value="metricWidth(overview.data?.system?.memory?.percent_used)" :class="metricWidth(overview.data?.system?.memory?.percent_used) >= 90 && 'error'" x-show="metricAvailable(overview.data?.system?.memory?.percent_used)" role="progressbar" aria-label="Arbeitsspeicher-Auslastung" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.memory?.percent_used)"></progress>
                 <small><span x-text="formatBytes(overview.data?.system?.memory?.used_bytes)"></span> von <span x-text="formatBytes(overview.data?.system?.memory?.total_bytes)"></span> · <span x-text="overview.data?.system?.memory?.source || 'proc'"></span></small>
               </div>
               <div class="resource-row">
                 <div class="resource-label"><span>App-Datenträger</span><strong x-text="metricPercent(overview.data?.system?.data_disk?.percent_used)"></strong></div>
-                <div class="progress-track" x-show="metricAvailable(overview.data?.system?.data_disk?.percent_used)" role="progressbar" aria-label="Datenträger-Auslastung" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.data_disk?.percent_used)"><div :style="`width:${metricWidth(overview.data?.system?.data_disk?.percent_used)}%`" :class="metricWidth(overview.data?.system?.data_disk?.percent_used) >= 90 && 'error'"></div></div>
+                <progress class="progress-track" max="100" :value="metricWidth(overview.data?.system?.data_disk?.percent_used)" :class="metricWidth(overview.data?.system?.data_disk?.percent_used) >= 90 && 'error'" x-show="metricAvailable(overview.data?.system?.data_disk?.percent_used)" role="progressbar" aria-label="Datenträger-Auslastung" aria-valuemin="0" aria-valuemax="100" :aria-valuenow="metricWidth(overview.data?.system?.data_disk?.percent_used)"></progress>
                 <small><span x-text="formatBytes(overview.data?.system?.data_disk?.free_bytes)"></span> frei</small>
               </div>
               <dl class="system-facts">
@@ -347,6 +347,34 @@
               </dl>
             </article>
           </div>
+
+          <article class="panel" data-workspace-group="overview" aria-labelledby="trends-quota-heading">
+            <div class="panel-head">
+              <div><span class="section-kicker">Verlauf &amp; Speicherprognose</span><h3 id="trends-quota-heading">Letzte Läufe &amp; Cloud-Reichweite</h3></div>
+              <button type="button" class="button secondary small" @click="loadCloudQuota()" :disabled="cloudQuota.loading" x-text="cloudQuota.loading ? 'Prüfe…' : 'Speicherprognose aktualisieren'"></button>
+            </div>
+            <div class="trend-grid">
+              <div class="trend-card" x-show="(overview.data?.jobs?.trends || []).length">
+                <div class="trend-head"><span>Laufzeit (letzte Läufe)</span><strong x-text="formatDur((overview.data?.jobs?.trends || []).slice(-1)[0]?.duration_s)"></strong></div>
+                <svg class="sparkline" viewBox="0 0 180 34" role="img" aria-label="Verlauf der Job-Dauer"><polyline fill="none" :points="sparklinePoints(trendValues('duration_s'))"></polyline></svg>
+              </div>
+              <div class="trend-card" x-show="(overview.data?.jobs?.trends || []).length">
+                <div class="trend-head"><span>Transfervolumen</span><strong x-text="formatBytes((overview.data?.jobs?.trends || []).slice(-1)[0]?.bytes || 0)"></strong></div>
+                <svg class="sparkline" viewBox="0 0 180 34" role="img" aria-label="Verlauf des Transfervolumens"><polyline fill="none" :points="sparklinePoints(trendValues('bytes'))"></polyline></svg>
+              </div>
+              <div class="trend-card" x-show="quotaForecastRemotes().length">
+                <div class="trend-head"><span>Speicherziele</span><strong x-text="quotaForecastRemotes().length + (quotaForecastRemotes().length === 1 ? ' Ziel' : ' Ziele')"></strong></div>
+                <ul class="quota-forecast-list">
+                  <template x-for="rem in quotaForecastRemotes()" :key="rem.remote">
+                    <li>
+                      <strong class="mono" x-text="rem.remote"></strong>
+                      <span class="badge compact" :class="(rem.days_until_full != null && rem.days_until_full < 30) ? 'error' : ((rem.days_until_full != null && rem.days_until_full < 90) ? 'warn' : 'ok')" x-text="rem.days_until_full != null ? ('voll in ' + formatDaysUntilFull(rem.days_until_full)) : 'stabil'"></span>
+                    </li>
+                  </template>
+                </ul>
+              </div>
+            </div>
+          </article>
 
           <article class="panel" data-workspace-group="paths">
             <div class="panel-head">
@@ -400,19 +428,19 @@
         <!-- DATENWEGE -->
         <section class="console-page data-paths-page" x-show="page==='pairs'" x-cloak>
           <div class="page-heading console-heading">
-            <div class="page-intro"><span class="section-kicker page-eyebrow">Verbindungen</span><h2>Datenwege</h2><p>Quelle, Ziel und Schutzregeln festlegen. Wann sie laufen, bestimmst du unter Jobs.</p></div>
-            <div class="heading-actions">
+            <div class="page-intro"><h2 x-text="workspaceViews.pairs === 'clouds' ? 'Clouds' : 'Datenwege'">Datenwege</h2><p x-text="workspaceViews.pairs === 'clouds' ? 'Cloud-Zugänge einrichten und sehen, welche Datenwege sie nutzen.' : 'Quelle, Ziel und Schutzregeln für deine Sicherungen festlegen.'"></p></div>
+            <div class="heading-actions" x-show="workspaceViews.pairs !== 'clouds'">
               <button id="start-pair-wizard" class="button primary" @click="openPairWizard()" :disabled="configLoading || !configLoaded || Boolean(configError)">Datenweg einrichten</button>
               <details class="console-action-menu">
-                <summary>Einrichten &amp; prüfen</summary>
+                <summary>Weitere Aktionen</summary>
                 <div class="console-action-menu-items">
-                  <button class="button secondary" @click="openRemoteSetup('iclouddrive')" :disabled="configLoading || !configLoaded">iCloud einbinden</button>
-                  <button class="button secondary" @click="openRemoteSetup('drive')" :disabled="configLoading || !configLoaded">Google Drive / Remote einbinden</button>
                   <button class="button secondary" @click="addPairFromMenu($event)" :disabled="configLoading || !configLoaded">Direkt im Editor anlegen</button>
-                  <button class="button secondary" @click="testRclone()" :disabled="configLoading || !configLoaded">Verbindungen testen</button>
                   <button class="button secondary" @click="validateConfigDraft()" :disabled="configValidation.loading || configLoading || !configLoaded" x-text="configValidation.loading ? 'Prüfung…' : 'Konfiguration prüfen'"></button>
                 </div>
               </details>
+            </div>
+            <div class="heading-actions" x-show="workspaceViews.pairs === 'clouds'">
+              <button class="button primary" @click="openRemoteSetup()">Cloud verbinden</button>
             </div>
           </div>
           <div class="console-savebar" x-show="configDirty || pending.save" x-cloak>
@@ -443,11 +471,6 @@
                 <label class="field"><span>Zielpfad · Cloud oder lokal</span><div class="input-action"><input class="mono" x-model="pairWizard.target" placeholder="gdrive:/Backup/Dokumente"><button type="button" @click="openPicker('wizard-target-local', -2)" aria-label="Lokalen Zielordner im Assistenten wählen">Lokal</button><button type="button" @click="openPicker('wizard-target-remote', -2)" aria-label="Cloud-Zielordner im Assistenten wählen">Cloud</button><button type="button" @click="openRemoteSetup()" aria-label="Neues Cloud-Remote für Ziel einbinden">Neues Remote</button></div></label>
                 <label class="field"><span>Sync-Richtung</span><select x-model="pairWizard.twoWay"><option :value="false">Einweg (Quelle → Ziel)</option><option :value="true">Bidirektional (Bi-Sync)</option></select></label>
               </div>
-              <div class="button-row">
-                <button type="button" class="button secondary small" @click="openRemoteSetup('iclouddrive')">Apple iCloud verbinden</button>
-                <button type="button" class="button secondary small" @click="openRemoteSetup('drive')">Neues Google-Drive-Remote verbinden</button>
-                <button type="button" class="button secondary small" @click="openRemoteSetup()">Anderes Cloud-Remote einbinden</button>
-              </div>
             </div>
             <div class="stack" x-show="pairWizard.step === 3">
               <div class="form-grid three">
@@ -470,12 +493,16 @@
 
           <div class="toolbar panel slim">
             <label class="search-field"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></span><input id="pair-search" x-model="pairSearch" placeholder="Name oder Pfad durchsuchen" aria-label="Datenwege nach Name oder Pfad durchsuchen"></label>
-            <select x-model="pairFilter" aria-label="Pair-Filter">
+            <select x-model="pairFilter" aria-label="Datenwege nach Status filtern">
               <option value="all">Alle Datenwege</option><option value="enabled">Nur aktiv</option><option value="disabled">Nur deaktiviert</option><option value="issues">Mit Hinweisen</option><option value="destructive">Mirror / Bi-Sync</option>
             </select>
             <div class="pair-template-action"><select x-model="newPairPreset" aria-label="Vorlage für neues Pair"><option value="push-copy">Backup: Lokaler Pfad → Remote-Pfad (Copy)</option><option value="pull-copy">Restore: Remote-Pfad → Lokaler Pfad (Copy)</option><option value="bisync">Bidirektional (Bi-Sync)</option><option value="push-sync">Mirror: Lokaler Pfad → Remote-Pfad (Sync)</option><option value="pbs">Backup: Lokale Pfade → Proxmox Backup Server</option></select><button class="button secondary small" @click="addPair(newPairPreset)">Aus Vorlage</button></div>
             <div class="toolbar-actions"><button class="button ghost small" @click="setAllPairsOpen(true)">Alle öffnen</button><button class="button ghost small" @click="setAllPairsOpen(false)">Alle schließen</button><button class="button ghost small" @click="loadPairSizes()" :disabled="storageLoading" x-text="storageLoading ? 'Berechne…' : 'Größen berechnen'"></button></div>
             <div class="toolbar-meta"><span x-text="visiblePairCount()"></span> von <span x-text="config.backup.pairs.length"></span></div>
+          </div>
+          <div class="cloud-path-filter" x-show="pairCloudFilter">
+            <span>Cloud <strong x-text="pairCloudFilter"></strong></span>
+            <button type="button" class="button ghost small" @click="clearPairCloudFilter()">Cloud-Filter entfernen</button>
           </div>
 
           <div class="toolbar panel slim" x-show="pairTags().length" x-cloak>
@@ -502,67 +529,51 @@
             </div>
           </div>
 
-          <div x-show="testResults._global" class="alert" :class="testResults._global?.ok ? 'ok' : 'error'">
-            <span class="alert-icon" x-text="testResults._global?.ok ? '✓' : '!' "></span>
-            <span><strong x-text="testResults._global?.message || testResults._global?.error"></strong><small x-show="testResults._global?.remotes" x-text="'Verfügbar: ' + (testResults._global?.remotes || []).join(', ')"></small></span>
-          </div>
-
           <div class="pair-card-list" @input="markConfigDirty()" @change="markConfigDirty()">
             <template x-for="(pair, idx) in config.backup.pairs" :key="pair.id || ('draft-' + idx)">
               <article class="pair-card" :id="`pair-${idx}`" x-show="pairVisible(pair)" :class="pairStatus(pair)">
                 <div class="pair-card-top">
-                  <label class="pair-select" title="Für Bulk-Aktion auswählen"><input type="checkbox" :checked="!!pairSelection[pair.name]" @change.stop="togglePairSelection(pair.name)" @input.stop :disabled="!pair.name" :aria-label="'Datenweg ' + (pair.name || 'ohne Namen') + ' für Bulk-Aktion auswählen'"></label>
-                  <button class="pair-expand" @click="pairOpen[idx]=!pairOpen[idx]" :aria-label="(pairOpen[idx] ? 'Details schließen: ' : 'Details öffnen: ') + (pair.name || 'Neues Pair')" :aria-expanded="!!pairOpen[idx]" :aria-controls="`pair-details-${idx}`">
-                    <span class="status-dot" :class="pairStatus(pair)"></span>
+                  <label class="pair-select" title="Für Sammelaktion auswählen"><input type="checkbox" :checked="!!pairSelection[pair.name]" @change.stop="togglePairSelection(pair.name)" @input.stop :disabled="!pair.name" :aria-label="'Datenweg ' + (pair.name || 'ohne Namen') + ' für Sammelaktion auswählen'"></label>
+                  <button class="pair-expand record-summary" @click="pairOpen[idx]=!pairOpen[idx]" :aria-expanded="!!pairOpen[idx]" :aria-controls="`pair-details-${idx}`">
                     <span class="pair-title">
-                      <strong x-text="pair.name || 'Neues Pair'"></strong>
-              <small><span x-text="directionLabel(pair)"></span> · <span x-text="pairJobLabel(pair)"></span></small>
+                      <strong x-text="pair.name || 'Neuer Datenweg'"></strong>
+                      <small><span x-text="pairModeLabel(pair)"></span> · <span x-text="pairJobLabel(pair)"></span></small>
                     </span>
-                    <span class="pair-path-preview mono" x-text="(pair.target ?? pair.local) || 'Ziel fehlt'"></span>
+                    <span class="pair-route">
+                      <span><small x-text="pair.two_way || pair.direction === 'bisync' ? 'Seite A' : 'Quelle'"></small><code x-text="pairEndpoints(pair).source || 'Fehlt'"></code></span>
+                      <span class="pair-route-arrow" aria-hidden="true" x-text="pair.two_way || pair.direction === 'bisync' ? '⇄' : '→'"></span>
+                      <span><small x-text="pair.two_way || pair.direction === 'bisync' ? 'Seite B' : 'Ziel'"></small><code x-text="pairEndpoints(pair).target || 'Fehlt'"></code></span>
+                    </span>
+                    <span class="record-state"><i class="status-dot" :class="pair.enabled ? 'ok' : 'neutral'" aria-hidden="true"></i><span x-text="pair.enabled ? 'Aktiv' : 'Deaktiviert'"></span></span>
                     <span class="chevron" :class="pairOpen[idx] && 'rotated'" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg></span>
                   </button>
-                  <label class="switch" title="Pair aktivieren/deaktivieren"><input type="checkbox" x-model="pair.enabled"><span></span><em x-text="pair.enabled ? 'Aktiv' : 'Aus'"></em></label>
                 </div>
-
-                <ul class="pair-tags" x-show="(pair.tags || []).length" aria-label="Tags"><template x-for="tag in (pair.tags || [])" :key="tag"><li x-text="tag"></li></template></ul>
 
                 <div class="pair-warning-row" x-show="pairIssues(pair).length || pairRuntimeIssue(pair)">
                   <template x-for="issue in pairIssues(pair)" :key="issue"><span class="issue-chip" x-text="issue"></span></template>
                   <span class="issue-chip" :class="pairRuntimeIssueLevel(pair)" x-show="pairRuntimeIssue(pair)" x-text="pairRuntimeIssue(pair)"></span>
                 </div>
 
-                <div class="pair-size-row" x-show="pairSize(pair.name)" x-cloak>
-                  <span class="pair-size-cell"><small>Quelle</small><strong x-text="pairSizeText(pair.name, 'source')"></strong><small x-text="pairSizeAge(pair.name, 'source')"></small><small class="error-text" x-show="pairSizeError(pair.name, 'source')" x-text="pairSizeError(pair.name, 'source')"></small></span>
-                  <span class="pair-size-arrow" aria-hidden="true">→</span>
-                  <span class="pair-size-cell"><small>Ziel</small><strong x-text="pairSizeText(pair.name, 'target')"></strong><small x-text="pairSizeAge(pair.name, 'target')"></small><small class="error-text" x-show="pairSizeError(pair.name, 'target')" x-text="pairSizeError(pair.name, 'target')"></small></span>
-                </div>
-
-                <div class="pair-quick-actions">
-                  <button @click="runSinglePair(pair.name, true)" :disabled="startBlocked() || !pair.name">Probelauf</button>
-                  <button class="danger" @click="runSinglePair(pair.name, false)" :disabled="startBlocked() || !pair.name || !pair.enabled">Produktiv</button>
-                  <button @click="checkPair(pair.name)" :disabled="startBlocked() || !pair.name">Read-only Check</button>
-                  <button @click="testPair(idx)">Entwurf testen</button>
-                  <button @click="measureSinglePairSize(pair.name, true)" :disabled="!pair.name">Größe messen</button>
-                  <button @click="openConflicts(pair.name)" x-show="pair.direction === 'bisync'" :disabled="!pair.name" :aria-label="'Konflikte prüfen' + (conflictCounts[pair.name] !== undefined ? ': ' + conflictCounts[pair.name] + ' offen' : '')">Konflikte prüfen <span class="badge compact" :class="conflictCounts[pair.name] ? 'warn' : 'ok'" x-show="conflictCounts[pair.name] !== undefined" x-text="conflictCounts[pair.name]" aria-hidden="true"></span></button>
-                  <span class="pair-last" x-show="pairLastRun(pair)?.last_run">Letzter Lauf: <strong x-text="formatTs(pairLastRun(pair)?.last_run)"></strong></span>
-                  <span class="pair-last" x-show="pairLastRun(pair)?.next_run">Nächster Lauf: <strong x-text="formatTs(pairLastRun(pair)?.next_run)"></strong></span>
-                </div>
-
-                <details class="composition-detail">
-                  <summary>Speicherzusammensetzung anzeigen</summary>
-                  <div class="composition-side-tabs" role="group" :aria-label="'Speicherseite für ' + (pair.name || 'Datenweg')">
-                    <button class="button secondary small" @click="loadStorageComposition(pair.name, 'source')" :disabled="!pair.name || compositionLoading(pair.name, 'source')" x-text="compositionLoading(pair.name, 'source') ? 'Quelle wird gemessen…' : 'Quelle messen'"></button>
-                    <button class="button secondary small" @click="loadStorageComposition(pair.name, 'target')" :disabled="!pair.name || compositionLoading(pair.name, 'target')" x-text="compositionLoading(pair.name, 'target') ? 'Ziel wird gemessen…' : 'Ziel messen'"></button>
-                  </div>
-                  <template x-for="side in ['source', 'target']" :key="side"><div class="composition-result" x-show="compositionFor(pair.name, side) || compositionError(pair.name, side)">
-                    <strong x-text="side==='source' ? 'Quelle' : 'Ziel'"></strong><span class="error-text" x-show="compositionError(pair.name, side)" x-text="compositionError(pair.name, side)"></span>
-                    <template x-if="compositionFor(pair.name, side)"><div><div class="composition-bar" role="img" :aria-label="'Dateitypen nach Speichergröße auf ' + (side==='source' ? 'der Quelle' : 'dem Ziel')"><template x-for="bucket in compositionBuckets(pair.name, side)" :key="bucket.key"><span :style="`width:${compositionPercent(bucket, pair.name, side)}%`" :title="bucket.label + ': ' + formatBytes(bucket.bytes)"></span></template></div><div class="composition-legend"><template x-for="bucket in compositionBuckets(pair.name, side)" :key="bucket.key"><span><i aria-hidden="true"></i><strong x-text="bucket.label"></strong><small x-text="formatBytes(bucket.bytes)"></small></span></template></div><small class="text-soft" x-text="'Messung: ' + formatDateTime(compositionFor(pair.name, side).measured_at)"></small></div></template>
-                  </div></template>
-                </details>
-
                 <div class="pair-details" :id="`pair-details-${idx}`" x-show="pairOpen[idx]" x-cloak>
+                  <div class="pair-size-row" x-show="pairSize(pair.name)" x-cloak>
+                    <span class="pair-size-cell"><small>Quelle</small><strong x-text="pairSizeText(pair.name, 'source')"></strong><small x-text="pairSizeAge(pair.name, 'source')"></small><small class="error-text" x-show="pairSizeError(pair.name, 'source')" x-text="pairSizeError(pair.name, 'source')"></small></span>
+                    <span class="pair-size-arrow" aria-hidden="true">→</span>
+                    <span class="pair-size-cell"><small>Ziel</small><strong x-text="pairSizeText(pair.name, 'target')"></strong><small x-text="pairSizeAge(pair.name, 'target')"></small><small class="error-text" x-show="pairSizeError(pair.name, 'target')" x-text="pairSizeError(pair.name, 'target')"></small></span>
+                  </div>
+
+                  <div class="pair-quick-actions">
+                    <button @click="runSinglePair(pair.name, true)" :disabled="startBlocked() || !pair.name">Probelauf</button>
+                    <button class="danger" @click="runSinglePair(pair.name, false)" :disabled="startBlocked() || !pair.name || !pair.enabled">Produktiv</button>
+                    <button @click="checkPair(pair.name)" :disabled="startBlocked() || !pair.name">Nur vergleichen</button>
+                    <button @click="testPair(idx)">Entwurf testen</button>
+                    <button @click="measureSinglePairSize(pair.name, true)" :disabled="!pair.name">Größe messen</button>
+                    <button @click="openConflicts(pair.name)" x-show="pair.direction === 'bisync'" :disabled="!pair.name" :aria-label="'Konflikte prüfen' + (conflictCounts[pair.name] !== undefined ? ': ' + conflictCounts[pair.name] + ' offen' : '')">Konflikte prüfen <span class="badge compact" :class="conflictCounts[pair.name] ? 'warn' : 'ok'" x-show="conflictCounts[pair.name] !== undefined" x-text="conflictCounts[pair.name]" aria-hidden="true"></span></button>
+                    <span class="pair-last" x-show="pairLastRun(pair)?.last_run">Letzter Lauf: <strong x-text="formatTs(pairLastRun(pair)?.last_run)"></strong></span>
+                    <span class="pair-last" x-show="pairLastRun(pair)?.next_run">Nächster Lauf: <strong x-text="formatTs(pairLastRun(pair)?.next_run)"></strong></span>
+                  </div>
+
                   <div class="pair-section">
-                  <h4 class="pair-section-title">Grundlagen</h4>
+                  <div class="pair-editor-heading"><h4 class="pair-section-title">Grundlagen</h4><label class="switch"><input type="checkbox" x-model="pair.enabled" aria-label="Datenweg aktivieren"><span></span><em x-text="pair.enabled ? 'Aktiv' : 'Deaktiviert'"></em></label></div>
                   <div class="form-grid three">
                     <label class="field"><span>Name</span><input x-model="pair.name" placeholder="z. B. Fotos"></label>
                     <label class="field"><span>Sync-Art</span><select x-model="pair.two_way" @change="syncPairDirection(pair)"><option :value="false">Einweg: Quelle → Ziel</option><option :value="true">Bidirektional – beide Seiten angleichen</option></select></label>
@@ -683,6 +694,18 @@
                     <strong x-text="pairTestResult(pair)?.message || pairTestResult(pair)?.error || 'Test läuft…'"></strong><small x-show="pairTestResult(pair)?.tested_unsaved">Aktueller GUI-Entwurf wurde geprüft.</small>
                   </div>
 
+                  <details class="composition-detail">
+                    <summary>Speicherzusammensetzung anzeigen</summary>
+                    <div class="composition-side-tabs" role="group" :aria-label="'Speicherseite für ' + (pair.name || 'Datenweg')">
+                      <button class="button secondary small" @click="loadStorageComposition(pair.name, 'source')" :disabled="!pair.name || compositionLoading(pair.name, 'source')" x-text="compositionLoading(pair.name, 'source') ? 'Quelle wird gemessen…' : 'Quelle messen'"></button>
+                      <button class="button secondary small" @click="loadStorageComposition(pair.name, 'target')" :disabled="!pair.name || compositionLoading(pair.name, 'target')" x-text="compositionLoading(pair.name, 'target') ? 'Ziel wird gemessen…' : 'Ziel messen'"></button>
+                    </div>
+                    <template x-for="side in ['source', 'target']" :key="side"><div class="composition-result" x-show="compositionFor(pair.name, side) || compositionError(pair.name, side)">
+                      <strong x-text="side==='source' ? 'Quelle' : 'Ziel'"></strong><span class="error-text" x-show="compositionError(pair.name, side)" x-text="compositionError(pair.name, side)"></span>
+                      <template x-if="compositionFor(pair.name, side)"><div><div class="composition-bar" role="img" :aria-label="'Dateitypen nach Speichergröße auf ' + (side==='source' ? 'der Quelle' : 'dem Ziel')"><template x-for="bucket in compositionBuckets(pair.name, side)" :key="bucket.key"><span :style="{ width: compositionPercent(bucket, pair.name, side) + '%' }" :title="bucket.label + ': ' + formatBytes(bucket.bytes)"></span></template></div><div class="composition-legend"><template x-for="bucket in compositionBuckets(pair.name, side)" :key="bucket.key"><span><i aria-hidden="true"></i><strong x-text="bucket.label"></strong><small x-text="formatBytes(bucket.bytes)"></small></span></template></div><small class="text-soft" x-text="'Messung: ' + formatDateTime(compositionFor(pair.name, side).measured_at)"></small></div></template>
+                    </div></template>
+                  </details>
+
                   <div class="pair-footer-actions">
                     <div><button class="icon-button" @click="movePair(idx,-1)" :disabled="idx===0" :aria-label="'Datenweg ' + (pair.name || 'ohne Namen') + ' nach oben verschieben'">↑</button><button class="icon-button" @click="movePair(idx,1)" :disabled="idx===config.backup.pairs.length-1" :aria-label="'Datenweg ' + (pair.name || 'ohne Namen') + ' nach unten verschieben'">↓</button></div>
                     <div><button class="button ghost" @click="clonePair(idx)">Duplizieren</button><button class="button danger ghost" @click="removePair(idx)">Entfernen</button></div>
@@ -699,26 +722,55 @@
                   <div><span class="badge ok">PBS</span> <strong x-text="target.name || 'Neues PBS-Backup'"></strong><small> · Lokale Pfade → Datastore-Snapshot (Versionierung, Dedup und Aufbewahrung übernimmt der PBS)</small></div>
                   <button class="button secondary small" @click="runPbs(target.name)" :disabled="!target.name || configDirty || lockdownState.active" :title="configDirty ? 'Erst speichern' : 'Jetzt sichern'">Sichern</button>
                 </div>
-                  <div class="form-grid three" style="align-items:start;">
+                  <div class="form-grid three align-start">
                     <label class="field"><span>Name</span><input x-model="target.name" @input="markConfigDirty()" placeholder="dokumente"></label>
-                  <label class="field"><span>Pfade · einer pro Zeile</span><textarea class="mono" rows="3" x-model="target.pathsText" @input="markConfigDirty()" placeholder="/mnt/nas/dokumente"></textarea><button type="button" class="button secondary" style="margin-top:0.4rem;" @click="openPbsPicker(index)" aria-label="Ordner zu diesem PBS-Target hinzufügen">Ordner auswählen</button></label>
-                  <label class="field"><span>Zeitplan (cron oder manual)</span><input class="mono" x-model="target.schedule" @input="markConfigDirty()" placeholder="0 2 * * *"><button type="button" class="button danger ghost" style="margin-top:0.4rem;" @click="removePbsTarget(index)" :aria-label="'PBS-Target ' + (target.name || 'ohne Namen') + ' entfernen'">Entfernen</button></label>
+                  <label class="field"><span>Pfade · einer pro Zeile</span><textarea class="mono" rows="3" x-model="target.pathsText" @input="markConfigDirty()" placeholder="/mnt/nas/dokumente"></textarea><button type="button" class="button secondary field-action-btn" @click="openPbsPicker(index)" aria-label="Ordner zu diesem PBS-Target hinzufügen">Ordner auswählen</button></label>
+                  <label class="field"><span>Zeitplan (cron oder manual)</span><input class="mono" x-model="target.schedule" @input="markConfigDirty()" placeholder="0 2 * * *"><button type="button" class="button danger ghost field-action-btn" @click="removePbsTarget(index)" :aria-label="'PBS-Target ' + (target.name || 'ohne Namen') + ' entfernen'">Entfernen</button></label>
                 </div>
                 <div class="inherit-note" x-show="!config.pbs?.enabled"><strong>Hinweis:</strong> PBS ist deaktiviert — Verbindung unter Einstellungen → Proxmox Backup einrichten.</div>
               </article>
             </template>
           </div>
 
-            <div class="empty-state" x-show="configLoaded && !configError && config.backup.pairs.length===0 && !pairWizard.open"><strong>Noch keine Datenwege</strong><span>Verbinde einen lokalen Ordner mit einem Sicherungsziel.</span></div>
+          <div class="empty-state" x-show="configLoaded && !configError && config.backup.pairs.length===0 && !pairWizard.open"><strong>Noch keine Datenwege</strong><span>Verbinde einen Ordner mit einem Sicherungsziel.</span></div>
+          <div class="empty-state compact" x-show="configLoaded && !configError && config.backup.pairs.length > 0 && !visiblePairCount() && !pairWizard.open"><strong>Keine passenden Datenwege</strong><span>Ändere die Suche oder die Filter.</span></div>
+
+          <div class="cloud-workspace" data-workspace-group="clouds">
+            <section class="panel cloud-connections" aria-labelledby="cloud-connections-heading" :aria-busy="cloudConnections.loading">
+              <div class="panel-head"><h3 id="cloud-connections-heading">Eingerichtete Zugänge</h3><button type="button" class="button secondary small" @click="loadCloudConnections()" :disabled="cloudConnections.loading">Aktualisieren</button></div>
+              <p class="loading-state compact-loading" role="status" x-show="cloudConnections.loading">Cloud-Zugänge werden geladen…</p>
+              <p class="inline-error" role="alert" x-show="cloudConnections.error" x-text="cloudConnections.error"></p>
+              <p class="muted" x-show="cloudConnections.truncated">Die Liste wurde vom Server begrenzt.</p>
+              <div class="empty-state compact" x-show="cloudConnections.loaded && !cloudConnections.loading && !cloudConnections.error && !cloudConnections.items.length"><strong>Noch keine Cloud-Zugänge</strong><span>Über „Cloud verbinden“ richtest du deinen ersten Zugang ein.</span></div>
+              <ul class="cloud-connection-list" x-show="cloudConnections.items.length">
+                <template x-for="remote in cloudConnections.items" :key="remote.path">
+                  <li><div><strong x-text="remote.name"></strong></div><button type="button" class="button secondary small" x-show="configLoaded && !configError" @click="workspaceShowCloudPaths(remote.path)" :aria-label="dataPathCountLabel(cloudPathCount(remote.path)) + ' für ' + remote.name + ' anzeigen'" x-text="dataPathCountLabel(cloudPathCount(remote.path))"></button></li>
+                </template>
+              </ul>
+            </section>
+            <section class="panel cloud-tools" aria-labelledby="cloud-tools-heading">
+              <h3 id="cloud-tools-heading">Cloud-Werkzeuge</h3>
+              <button type="button" class="button secondary" @click="testRclone()" :disabled="Boolean(testResults._global?.loading)">rclone-Konfiguration testen</button>
+              <button type="button" class="button secondary" @click="openCrypt()">Verschlüsselten Zugang anlegen</button>
+              <button type="button" class="button secondary" @click="openCloudTransfer()" :disabled="startBlocked()">Cloud-Umzug</button>
+              <button type="button" class="button ghost" @click="workspaceOpen('doctor', 'copies')">Cloud-Kontingente ansehen</button>
+              <p class="loading-state compact-loading" x-show="testResults._global?.loading" role="status">rclone wird geprüft…</p>
+              <div class="alert" x-show="testResults._global && !testResults._global.loading" :class="testResults._global?.ok ? 'ok' : 'error'" role="status">
+                <span x-text="testResults._global?.message || testResults._global?.error"></span>
+              </div>
+            </section>
+          </div>
         </section>
 
         <!-- JOBDEFINITIONEN -->
         <section class="console-page definitions-page" x-show="page==='definitions'" x-cloak>
           <div class="page-heading console-heading">
-            <div class="page-intro"><span class="section-kicker page-eyebrow">Planung &amp; Ausführung</span><h2>Jobs</h2><p>Datenwege zusammenführen, ihre Reihenfolge festlegen und gemeinsam planen.</p></div>
+            <div class="page-intro"><h2>Jobs</h2><p>Lege fest, wann und in welcher Reihenfolge deine Datenwege laufen.</p></div>
             <div class="heading-actions">
-              <button class="button primary" @click="addJobDefinition()">Job hinzufügen</button>
+              <button class="button primary" @click="workspaceAddJob()">Job hinzufügen</button>
               <details class="console-action-menu"><summary>Weitere Aktionen</summary><div class="console-action-menu-items">
+                <button class="button secondary" @click="runAllJobDefinitions(true)" :disabled="pending.definition || configDirty || lockdownState.active">Alle Jobs testen (Dry-Run)</button>
+                <button class="button secondary" @click="runAllJobDefinitions(false)" :disabled="pending.definition || configDirty || lockdownState.active">Alle Jobs starten</button>
                 <button class="button secondary" @click="loadJobDefinitions()" :disabled="jobDefinitions.loading">Aktualisieren</button>
                 <button class="button secondary" @click="validateConfigDraft()" :disabled="configValidation.loading || configLoading">Prüfen</button>
               </div></details>
@@ -731,43 +783,54 @@
 
           <div class="loading-state" x-show="jobDefinitions.loading" role="status">Jobdefinitionen werden geladen…</div>
           <div class="inline-error" x-show="jobDefinitions.error" role="alert"><span x-text="jobDefinitions.error"></span><button class="button secondary small" @click="loadJobDefinitions()">Erneut versuchen</button></div>
+          <div class="workspace-attention job-conflict-notice" x-show="jobTimeline.conflicts.length" role="status">
+            <strong>Zeitplan-Konflikte</strong><button type="button" class="button secondary small" @click="workspaceSelect('definitions', 'schedule')">Gleichzeitige Starts prüfen</button>
+          </div>
           <div class="definition-list" @input="markConfigDirty()" @change="markConfigDirty()">
             <template x-for="(job, idx) in (config.backup.jobs || [])" :key="job.id || idx">
-              <article class="definition-row">
-                <div class="definition-main">
-                  <label class="switch"><input type="checkbox" x-model="job.enabled"><span></span><em x-text="job.enabled ? 'Aktiv' : 'Aus'"></em></label>
-                  <label class="field definition-name"><span>Name</span><input x-model="job.name" placeholder="z. B. Nachtbackup"></label>
-                  <label class="field"><span>Zeitplan</span><select x-model="job.schedule" @change="loadJobScheduleTimeline()"><option value="manual">Nur manuell</option><option value="0 2 * * *">Täglich um 02:00 Uhr</option><option value="0 3 * * *">Täglich um 03:00 Uhr</option><option value="0 4 * * *">Täglich um 04:00 Uhr</option><option value="0 4 * * 0">Sonntag um 04:00 Uhr</option><option value="custom">Eigene Cron-Angabe</option></select><input class="mono" x-show="!['manual','0 2 * * *','0 3 * * *','0 4 * * *','0 4 * * 0'].includes(job.schedule)" x-model="job.schedule" @input.debounce.350ms="loadJobScheduleTimeline()" aria-label="Eigener Cron-Ausdruck" placeholder="0 3 * * *"><small x-text="humanCron(job.schedule)"></small></label>
-                </div>
-
-                <div class="definition-assignments">
-                  <div class="definition-label"><strong>Datenwege</strong><small>Die Reihenfolge wird beim Lauf eingehalten.</small></div>
-                  <div class="assignment-list">
-                    <template x-for="(pathId, pathIdx) in job.data_path_ids" :key="pathId + '-' + pathIdx">
-                      <div class="assignment-row"><span class="assignment-order" x-text="pathIdx + 1"></span><strong x-text="dataPathName(pathId)"></strong><span class="assignment-actions"><button class="icon-button" @click="moveJobPath(job, pathIdx, -1)" :disabled="pathIdx===0" :aria-label="'Datenweg ' + dataPathName(pathId) + ' in Job ' + (job.name || 'ohne Namen') + ' nach oben verschieben'">↑</button><button class="icon-button" @click="moveJobPath(job, pathIdx, 1)" :disabled="pathIdx===job.data_path_ids.length-1" :aria-label="'Datenweg ' + dataPathName(pathId) + ' in Job ' + (job.name || 'ohne Namen') + ' nach unten verschieben'">↓</button><button class="icon-button" @click="removeJobPath(job, pathIdx)" :aria-label="'Datenweg ' + dataPathName(pathId) + ' aus Job ' + (job.name || 'ohne Namen') + ' entfernen'">×</button></span></div>
-                    </template>
-                    <span class="muted" x-show="!job.data_path_ids.length">Noch kein Datenweg zugewiesen.</span>
+              <details class="definition-row job-definition-record" :open="!job.id">
+                <summary class="record-summary job-summary">
+                  <span class="record-identity"><strong x-text="job.name || 'Neuer Job'"></strong><small x-text="dataPathCountLabel(job.data_path_ids.length)"></small></span>
+                  <span class="record-schedule" x-text="humanCron(job.schedule)"></span>
+                  <span class="record-state"><i class="status-dot" :class="job.enabled ? 'ok' : 'neutral'" aria-hidden="true"></i><span x-text="job.enabled ? 'Aktiv' : 'Deaktiviert'"></span></span>
+                  <span class="record-chevron" aria-hidden="true">›</span>
+                </summary>
+                <div class="job-editor">
+                  <div class="definition-main">
+                    <label class="switch"><input type="checkbox" x-model="job.enabled" @change="loadJobScheduleTimeline()" aria-label="Job aktivieren"><span></span><em x-text="job.enabled ? 'Aktiv' : 'Deaktiviert'"></em></label>
+                    <label class="field definition-name"><span>Name</span><input :id="'job-name-' + idx" x-model="job.name" placeholder="z. B. Nachtbackup"></label>
+                    <label class="field"><span>Zeitplan</span><select x-model="job.schedule" @change="loadJobScheduleTimeline()"><option value="manual">Nur manuell</option><option value="0 2 * * *">Täglich um 02:00 Uhr</option><option value="0 3 * * *">Täglich um 03:00 Uhr</option><option value="0 4 * * *">Täglich um 04:00 Uhr</option><option value="0 4 * * 0">Sonntag um 04:00 Uhr</option><option value="custom">Eigene Cron-Angabe</option></select><input class="mono" x-show="!['manual','0 2 * * *','0 3 * * *','0 4 * * *','0 4 * * 0'].includes(job.schedule)" x-model="job.schedule" @input.debounce.350ms="loadJobScheduleTimeline()" aria-label="Eigener Cron-Ausdruck" placeholder="0 3 * * *"><small x-text="humanCron(job.schedule)"></small></label>
                   </div>
-                  <div class="assignment-picker"><div class="assignment-picker-head"><span>Datenwege auswählen</span><small x-text="job.data_path_ids.length + ' zugewiesen' "></small></div><div class="assignment-checkboxes"><template x-for="pair in (config.backup.pairs || [])" :key="pair.id || pair.name"><label class="check-row"><input type="checkbox" :checked="job.data_path_ids.includes(pair.id)" :disabled="!pair.id" @change="toggleJobPathAssignment(job, pair.id, $event.target.checked)"><span><strong x-text="pair.name || 'Unbenannter Datenweg'"></strong><small x-text="(pair.local || pair.source || 'Quelle fehlt') + ' → ' + (pair.remote || pair.target || 'Ziel fehlt')"></small></span></label></template><p class="muted" x-show="!(config.backup.pairs || []).length">Lege zuerst einen Datenweg an.</p></div></div>
-                </div>
 
-                <div class="definition-options">
-                  <h4 class="subheading">Ausführung und Wiederholung</h4>
-                  <div class="form-grid three"><label class="field"><span>Ausführung</span><select x-model="job.execution_mode" @change="normalizeJobDefinition(job)"><option value="sequential">Nacheinander</option><option value="parallel">Parallel</option></select></label><label class="field"><span>Maximal parallel</span><input type="number" min="1" x-model.number="job.max_parallel" :disabled="job.execution_mode==='sequential'"></label><label class="field"><span>Wiederholung nach Fehler</span><input type="number" min="1" max="10080" x-model.number="job.retry_minutes"><small>Wartezeit in Minuten bis zum nächsten Versuch.</small></label></div>
-                </div>
+                  <div class="definition-assignments">
+                    <div class="definition-label"><strong>Datenwege</strong><small>Die Reihenfolge wird beim Lauf eingehalten.</small></div>
+                    <div class="assignment-list">
+                      <template x-for="(pathId, pathIdx) in job.data_path_ids" :key="pathId + '-' + pathIdx">
+                        <div class="assignment-row"><span class="assignment-order" x-text="pathIdx + 1"></span><strong x-text="dataPathName(pathId)"></strong><span class="assignment-actions"><button class="icon-button" @click="moveJobPath(job, pathIdx, -1)" :disabled="pathIdx===0" :aria-label="'Datenweg ' + dataPathName(pathId) + ' in Job ' + (job.name || 'ohne Namen') + ' nach oben verschieben'">↑</button><button class="icon-button" @click="moveJobPath(job, pathIdx, 1)" :disabled="pathIdx===job.data_path_ids.length-1" :aria-label="'Datenweg ' + dataPathName(pathId) + ' in Job ' + (job.name || 'ohne Namen') + ' nach unten verschieben'">↓</button><button class="icon-button" @click="removeJobPath(job, pathIdx)" :aria-label="'Datenweg ' + dataPathName(pathId) + ' aus Job ' + (job.name || 'ohne Namen') + ' entfernen'">×</button></span></div>
+                      </template>
+                      <span class="muted" x-show="!job.data_path_ids.length">Noch kein Datenweg zugewiesen.</span>
+                    </div>
+                    <div class="assignment-picker"><div class="assignment-picker-head"><span>Datenwege auswählen</span></div><div class="assignment-checkboxes"><template x-for="pair in (config.backup.pairs || [])" :key="pair.id || pair.name"><label class="check-row"><input type="checkbox" :checked="job.data_path_ids.includes(pair.id)" :disabled="!pair.id" @change="toggleJobPathAssignment(job, pair.id, $event.target.checked)"><span><strong x-text="pair.name || 'Unbenannter Datenweg'"></strong><small x-text="directionLabel(pair)"></small></span></label></template><p class="muted" x-show="!(config.backup.pairs || []).length">Lege zuerst einen Datenweg an.</p></div></div>
+                  </div>
 
-                <div class="definition-actions"><button class="button secondary" @click="planJobDefinition(job, true)" :disabled="pending.definition || configDirty || !job.id">Plan</button><button class="button secondary" @click="runJobDefinition(job, true)" :disabled="pending.definition || configDirty || !job.id || lockdownState.active">Probelauf</button><button class="button danger" @click="runJobDefinition(job, false)" :disabled="pending.definition || configDirty || !job.id || !job.enabled || lockdownState.active">Produktiv</button><button class="button ghost" @click="removeJobDefinition(idx)">Entfernen</button><small x-show="configDirty || !job.id">Vor Plan oder Start speichern.</small></div>
-              </article>
+                  <div class="definition-options">
+                    <h4 class="subheading">Ausführung und Wiederholung</h4>
+                    <div class="form-grid three"><label class="field"><span>Ausführung</span><select x-model="job.execution_mode" @change="normalizeJobDefinition(job)"><option value="sequential">Nacheinander</option><option value="parallel">Parallel</option></select></label><label class="field"><span>Maximal parallel</span><input type="number" min="1" x-model.number="job.max_parallel" :disabled="job.execution_mode==='sequential'"></label><label class="field"><span>Wiederholung nach Fehler</span><input type="number" min="1" max="10080" x-model.number="job.retry_minutes"><small>Wartezeit in Minuten bis zum nächsten Versuch.</small></label></div>
+                  </div>
+
+                  <div class="definition-actions"><button class="button secondary" @click="planJobDefinition(job, true)" :disabled="pending.definition || configDirty || !job.id">Plan prüfen</button><button class="button secondary" @click="runJobDefinition(job, true)" :disabled="pending.definition || configDirty || !job.id || lockdownState.active">Probelauf</button><button class="button danger" @click="runJobDefinition(job, false)" :disabled="pending.definition || configDirty || !job.id || !job.enabled || lockdownState.active">Produktiv starten</button><button class="button ghost" @click="removeJobDefinition(idx)">Entfernen</button><small x-show="configDirty || !job.id">Vor Plan oder Start speichern.</small></div>
+                </div>
+              </details>
             </template>
           </div>
-          <article class="panel schedule-timeline" aria-labelledby="schedule-timeline-heading">
+          <article class="panel schedule-timeline" aria-labelledby="schedule-timeline-heading" data-workspace-group="schedule">
             <div class="panel-head"><div><h3 id="schedule-timeline-heading">Nächste 24 Stunden</h3><p>Termine der aktivierten Jobs in der konfigurierten Zeitzone.</p></div><button class="button secondary small" @click="loadJobScheduleTimeline()" :disabled="jobTimeline.loading" x-text="jobTimeline.loading ? 'Berechnet…' : 'Aktualisieren'"></button></div>
             <div class="inline-error" x-show="jobTimeline.conflicts.length" role="status"><template x-for="conflict in jobTimeline.conflicts" :key="conflict.at"><p><strong>Achtung:</strong> <span x-text="conflict.names.join(' und ') + ' starten gleichzeitig um ' + timelineTime(Date.parse(conflict.at) / 1000)"></span></p></template></div>
-            <div class="timeline-axis"><template x-for="hour in [0, 6, 12, 18, 24]" :key="hour"><span :style="`left:${timelineHourPosition(hour)}%`" x-text="timelineHourLabel(hour)"></span></template></div>
-            <template x-for="row in jobTimeline.rows" :key="row.id"><div class="timeline-row"><strong x-text="row.name"></strong><div class="timeline-track"><template x-for="(run, runIndex) in row.runs" :key="runIndex"><i :style="`left:${run.position}%;width:${run.widthPercent || 1.2}%`" :title="timelineTime(run.timestamp) + (run.avgDurationSec ? ' · Ø Dauer ' + formatDur(run.avgDurationSec) : '')" :aria-label="'Geplant ' + timelineTime(run.timestamp)"></i></template></div><small x-show="row.error" x-text="row.error"></small></div></template>
+            <div class="timeline-axis"><template x-for="hour in [0, 6, 12, 18, 24]" :key="hour"><span :style="{ left: timelineHourPosition(hour) + '%' }" x-text="timelineHourLabel(hour)"></span></template></div>
+            <template x-for="row in jobTimeline.rows" :key="row.id"><div class="timeline-row"><strong x-text="row.name"></strong><div class="timeline-track"><template x-for="(run, runIndex) in row.runs" :key="runIndex"><i :style="{ left: run.position + '%', width: (run.widthPercent || 1.2) + '%' }" :title="timelineTime(run.timestamp) + (run.avgDurationSec ? ' · Ø Dauer ' + formatDur(run.avgDurationSec) : '')" :aria-label="'Geplant ' + timelineTime(run.timestamp)"></i></template></div><small x-show="row.error" x-text="row.error"></small></div></template>
             <p class="muted" x-show="!jobTimeline.loading && !jobTimeline.rows.length">Keine aktivierten, geplanten Jobs.</p>
           </article>
-          <article class="panel stack" aria-labelledby="bandwidth-heading">
+          <article class="panel stack" aria-labelledby="bandwidth-heading" data-workspace-group="schedule">
             <div class="panel-head"><div><h3 id="bandwidth-heading">Bandbreite &amp; Zeitfenster</h3><p>Mittlerer Durchsatz erfolgreicher produktiver Läufe je Wochentag und Startstunde<span x-show="bandwidth.heatmap?.timezone" x-text="' (' + bandwidth.heatmap?.timezone + ')'"></span>. Daraus entstehen Vorschläge für günstigere Startzeiten.</p></div>
               <div class="heading-actions"><select x-model.number="bandwidth.days" @change="loadBandwidth()" aria-label="Auswertungszeitraum"><option value="30">30 Tage</option><option value="90">90 Tage</option><option value="180">180 Tage</option></select><button class="button secondary small" @click="loadBandwidth()" :disabled="bandwidth.loading" x-text="bandwidth.loading ? 'Lädt…' : 'Aktualisieren'"></button></div></div>
             <div class="loading-state compact-loading" x-show="bandwidth.loading && !bandwidth.heatmap" role="status">Bandbreite wird ausgewertet…</div>
@@ -777,7 +840,7 @@
               <table class="heatmap">
                 <caption class="sr-only">Mittlerer Durchsatz je Wochentag (Zeilen) und Startstunde (Spalten)</caption>
                 <thead><tr><th scope="col"><span class="sr-only">Wochentag</span></th><template x-for="hour in 24" :key="hour"><th scope="col" x-text="String(hour - 1).padStart(2, '0')"></th></template></tr></thead>
-                <tbody><template x-for="(row, day) in (bandwidth.heatmap?.cells || [])" :key="day"><tr><th scope="row" x-text="['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][day]"></th><template x-for="(value, hour) in row" :key="hour"><td :class="value === null && 'empty'" :style="value === null ? '' : `--heat:${(value / bandwidth.max).toFixed(3)}`" :title="heatTitle(day, hour)"><span class="sr-only" x-text="heatTitle(day, hour)"></span></td></template></tr></template></tbody>
+                <tbody><template x-for="(row, day) in (bandwidth.heatmap?.cells || [])" :key="day"><tr><th scope="row" x-text="['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][day]"></th><template x-for="(value, hour) in row" :key="hour"><td :class="value === null && 'empty'" :style="value === null ? {} : { '--heat': (value / bandwidth.max).toFixed(3) }" :title="heatTitle(day, hour)"><span class="sr-only" x-text="heatTitle(day, hour)"></span></td></template></tr></template></tbody>
               </table>
             </div>
             <div class="heatmap-legend" x-show="bandwidth.max"><span>Langsam</span><i aria-hidden="true"></i><span x-text="'Schnell · bis ' + formatBytes(bandwidth.max) + '/s'"></span><span><b aria-hidden="true"></b>Keine Messung</span></div>
@@ -799,7 +862,7 @@
               </div>
             </div></template>
           </article>
-          <div class="empty-state" x-show="!jobDefinitions.loading && !(config.backup.jobs || []).length"><strong>Noch keine Jobs</strong><span>Lege einen Job an und weise mindestens einen Datenweg zu.</span><button class="button primary" @click="addJobDefinition()">Ersten Job anlegen</button></div>
+          <div class="empty-state" x-show="!jobDefinitions.loading && !jobDefinitions.error && !(config.backup.jobs || []).length"><strong>Noch keine Jobs</strong><span>Lege einen Job an und weise mindestens einen Datenweg zu.</span><button class="button secondary" @click="navigate('pairs')">Zu den Datenwegen</button></div>
         </section>
 
         <!-- LÄUFE -->
@@ -825,7 +888,7 @@
           <div class="toolbar panel slim jobs-toolbar">
             <label class="search-field job-search"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></span><input id="job-search" x-model="jobs.q" @input.debounce.350ms="loadJobs(true)" placeholder="Job, Datenweg, Fehler oder Lauf-ID" aria-label="Läufe durchsuchen"></label>
             <div class="job-filter-chips" role="group" aria-label="Schnellfilter für Läufe"><button type="button" :aria-pressed="!jobs.kind && !jobs.status" :class="!jobs.kind && !jobs.status && 'active'" @click="setJobFilter('', '')">Alle</button><button type="button" :aria-pressed="jobs.status==='error'" :class="jobs.status==='error' && 'active'" @click="setJobFilter('', 'error')">Nur Fehler</button><button type="button" :aria-pressed="jobs.status==='running'" :class="jobs.status==='running' && 'active'" @click="setJobFilter('', 'running')">Laufend</button><button type="button" :aria-pressed="jobs.kind==='quicksync'" :class="jobs.kind==='quicksync' && 'active'" @click="setJobFilter('quicksync', '')">Quick-Sync</button><button type="button" :aria-pressed="jobs.kind==='pbs'" :class="jobs.kind==='pbs' && 'active'" @click="setJobFilter('pbs', '')">PBS</button></div>
-            <select x-model="jobs.kind" @change="loadJobs(true)" aria-label="Jobtyp filtern"><option value="">Alle Typen</option><option value="backup">Backup</option><option value="check">Check</option><option value="quicksync">Quick-Sync</option><option value="pbs">PBS-Backup</option><option value="restoretest">Restore-Drill</option><option value="bitrotscrub">Bitrot-Scrub</option><option value="bootdrill">Boot-Drill</option></select>
+            <select x-model="jobs.kind" @change="loadJobs(true)" aria-label="Jobtyp filtern"><option value="">Alle Typen</option><option value="backup">Backup</option><option value="check">Check</option><option value="quicksync">Quick-Sync</option><option value="pbs">PBS-Backup</option><option value="restoretest">Restore-Drill</option><option value="bitrotscrub">Bitrot-Scrub</option><option value="cloudtransfer">Cloud-Umzug</option><option value="bootdrill">Boot-Drill</option></select>
             <select x-model="jobs.status" @change="loadJobs(true)" aria-label="Jobstatus filtern"><option value="">Alle Status</option><option value="running">Läuft</option><option value="ok">Erfolgreich</option><option value="warning">Mit Hinweis</option><option value="error">Fehler</option><option value="skipped">Übersprungen</option><option value="cancelled">Abgebrochen</option><option value="stale">Verwaist</option></select>
             <select x-model.number="jobs.limit" @change="loadJobs(true)" aria-label="Jobs pro Seite"><option :value="25">25 pro Seite</option><option :value="50">50 pro Seite</option><option :value="100">100 pro Seite</option></select>
             <div class="toolbar-meta">Seite <span x-text="jobPage()"></span> von <span x-text="jobPages()"></span></div>
@@ -859,8 +922,7 @@
               <button class="button primary" @click="loadDoctor()" :disabled="doctor.loading"><span x-text="doctor.loading ? 'Prüfung läuft…' : 'Vollständige Prüfung'"></span></button>
               <button class="button secondary" @click="navigate('settings')">Einstellungen</button>
               <details class="console-action-menu"><summary>Werkzeuge</summary><div class="console-action-menu-items">
-                <button type="button" class="button secondary" @click="openRemoteSetup()">Neue Verbindung einrichten</button>
-                <button type="button" class="button secondary" @click="openCrypt()">Verschlüsselte Verbindung anlegen</button>
+                <button type="button" class="button secondary" @click="workspaceOpen('pairs', 'clouds')">Cloud-Zugänge verwalten</button>
                 <button class="button secondary" @click="downloadSupportBundle()">Support-Bundle</button>
               </div></details>
             </div>
@@ -870,7 +932,7 @@
             <article class="metric-card"><div class="metric-head"><span>Virtualisierung</span></div><strong class="metric-value text" x-text="overview.data?.system?.virtualization || '—'"></strong><span class="metric-sub" x-text="overview.data?.system?.hostname || '—'"></span></article>
             <article class="metric-card"><div class="metric-head"><span>Webdienst</span></div><strong class="metric-value text" x-text="overview.data?.services?.web?.active || '—'"></strong><span class="metric-sub" x-text="overview.data?.services?.web?.enabled || '—'"></span></article>
             <article class="metric-card"><div class="metric-head"><span>Scheduler</span></div><strong class="metric-value text" x-text="schedulerControlLabel()"></strong><span class="metric-sub" x-text="(overview.data?.services?.scheduler?.active || '—') + ' · Timer ' + (overview.data?.services?.scheduler?.enabled || '—')"></span></article>
-            <article class="metric-card"><div class="metric-head"><span>Datenbank</span></div><strong class="metric-value text" x-text="maintenance.database?.integrity?.ok ? 'Konsistent' : 'Nicht geprüft'"></strong><span class="metric-sub"><span x-text="maintenance.database?.stats?.jobs || 0"></span> Jobs</span></article>
+            <article class="metric-card"><div class="metric-head"><span>Datenbank</span></div><strong class="metric-value text" :class="maintenance.database?.integrity?.ok === false && 'error-text'" x-text="databaseIntegrityLabel()"></strong><span class="metric-sub"><span x-text="maintenance.database?.stats?.jobs || 0"></span> Jobs</span></article>
           </div>
 
           <article class="panel" data-workspace-group="health" x-show="doctor.data">
@@ -1048,7 +1110,7 @@
                 <thead><tr><th>Datenweg</th><th>Canary-Status</th><th>Datei</th><th>Aktion</th></tr></thead>
                 <tbody><template x-for="rp in (ransomwareStatus.data?.pairs || [])" :key="rp.name"><tr>
                   <td data-label="Datenweg"><strong x-text="rp.name"></strong></td>
-                  <td data-label="Canary-Status"><span class="badge compact" :class="!rp.canary?.configured ? 'neutral' : (rp.canary?.ok ? 'ok' : 'error')" x-text="!rp.canary?.configured ? 'Nicht eingerichtet' : (rp.canary?.ok ? 'Unversehrt' : ('Alarm: ' + (rp.canary?.reason || 'verändert')))"></span><small class="muted" style="display:block;margin-top:4px;" x-show="canaryVerifySummary(rp.name)" :class="canaryVerify[rp.name]?.ok === false && 'error-text'" x-text="canaryVerifySummary(rp.name)"></small></td>
+                  <td data-label="Canary-Status"><span class="badge compact" :class="!rp.canary?.configured ? 'neutral' : (rp.canary?.ok ? 'ok' : 'error')" x-text="!rp.canary?.configured ? 'Nicht eingerichtet' : (rp.canary?.ok ? 'Unversehrt' : ('Alarm: ' + (rp.canary?.reason || 'verändert')))"></span><small class="muted canary-verify-summary" x-show="canaryVerifySummary(rp.name)" :class="canaryVerify[rp.name]?.ok === false && 'error-text'" x-text="canaryVerifySummary(rp.name)"></small></td>
                   <td data-label="Datei" class="mono" x-text="rp.canary?.canary_file || '—'"></td>
                   <td data-label="Aktion"><div class="button-row"><button type="button" class="button secondary small" @click="verifyPairCanary(rp.name)" :disabled="canaryVerify[rp.name]?.loading" x-text="canaryVerify[rp.name]?.loading ? 'Prüft…' : 'Canary prüfen'"></button><button type="button" class="button secondary small" @click="initPairCanary(rp.name)" x-text="rp.canary?.configured ? 'Neu initialisieren' : 'Canary anlegen'"></button></div></td>
                 </tr></template></tbody>
@@ -1059,7 +1121,7 @@
           <article class="panel" data-workspace-group="maintenance">
             <div class="panel-head"><div><span class="section-kicker">Wartung</span><h3>Logs und Datenbank</h3></div><button class="button secondary" @click="loadDatabaseStatus(); loadLogs()">Aktualisieren</button></div>
             <div class="maintenance-grid">
-              <div class="maintenance-card"><strong>Datenbank</strong><dl><div><dt>Jobs</dt><dd x-text="maintenance.database?.stats?.jobs || 0"></dd></div><div><dt>Pair-Läufe</dt><dd x-text="maintenance.database?.stats?.pair_runs || 0"></dd></div><div><dt>Größe</dt><dd x-text="formatBytes(maintenance.database?.stats?.bytes)"></dd></div><div><dt>Integrität</dt><dd x-text="maintenance.database?.integrity?.ok ? 'OK' : 'Prüfen'"></dd></div></dl><button class="button danger ghost" @click="pruneDatabase()">Datenbank aufräumen</button></div>
+              <div class="maintenance-card"><strong>Datenbank</strong><dl><div><dt>Jobs</dt><dd x-text="maintenance.database?.stats?.jobs || 0"></dd></div><div><dt>Pair-Läufe</dt><dd x-text="maintenance.database?.stats?.pair_runs || 0"></dd></div><div><dt>Größe</dt><dd x-text="formatBytes(maintenance.database?.stats?.bytes)"></dd></div><div><dt>Integrität</dt><dd :class="maintenance.database?.integrity?.ok === false && 'error-text'" x-text="databaseIntegrityLabel()"></dd></div></dl><button class="button danger ghost" @click="pruneDatabase()">Datenbank aufräumen</button></div>
               <div class="maintenance-card"><strong>Logdateien</strong><dl><div><dt>Gefunden</dt><dd x-text="maintenance.logs.length"></dd></div><div><dt>Aufbewahrung</dt><dd><span x-text="config.maintenance?.log_retention_days || 90"></span> Tage</dd></div><div><dt>Prune-Test</dt><dd x-text="maintenance.prune ? (maintenance.prune.matched + ' betroffen') : '—'"></dd></div></dl><div class="button-stack"><button class="button secondary" @click="pruneLogs(true)">Prune testen</button><button class="button danger ghost" @click="pruneLogs(false)">Alte Logs löschen</button></div></div>
               <div class="maintenance-card"><strong>Push-Mitteilungen</strong><dl><div><dt>APNs</dt><dd x-text="push.status ? (push.status.configured ? 'Bereit' : 'Nicht eingerichtet') : '—'"></dd></div><div><dt>Geräte</dt><dd x-text="push.status?.registered_devices ?? '—'"></dd></div><div><dt>Ausstehend</dt><dd x-text="push.status?.outbox?.pending ?? '—'"></dd></div><div><dt>Fehlgeschlagen</dt><dd x-text="push.status?.outbox?.failed ?? '—'"></dd></div></dl><p class="error-text" x-show="push.status?.outbox?.last_error" x-text="push.status?.outbox?.last_error"></p><p class="error-text" x-show="push.error" x-text="push.error"></p><div class="button-stack"><button class="button secondary" @click="loadPushStatus()" :disabled="push.loading" x-text="push.loading ? 'Prüft…' : 'Status prüfen'"></button><button class="button primary" @click="testPushNotification()" :disabled="push.testing || !push.status?.configured || !(push.status?.registered_devices)" x-text="push.testing ? 'Sendet…' : 'Testmitteilung'"></button></div></div>
             </div>
@@ -1135,8 +1197,20 @@
               <label class="field"><span>Wiederherstellungspunkt</span><select x-model="recovery.pointId" @change="recovery.path='';recovery.selectedPaths=[];recovery.diff=null;loadRecoveryBrowse('')"><option value="">Bitte auswählen</option><template x-for="point in recovery.points" :key="point.id"><option :value="point.id" x-text="point.label || point.id"></option></template></select><small x-text="recovery.points.find(p => p.id === recovery.pointId)?.warning || ''"></small></label>
             </div>
             <div class="recovery-browser-head"><nav class="picker-breadcrumbs" aria-label="Ordnerpfad"><template x-for="(crumb, crumbIndex) in recoveryBreadcrumbs()" :key="crumb.path"><span class="picker-crumb"><button type="button" @click="loadRecoveryBrowse(crumb.path)" :disabled="recovery.loading || crumb.path===recovery.path" x-text="crumb.label"></button><span x-show="crumbIndex < recoveryBreadcrumbs().length - 1" aria-hidden="true">/</span></span></template></nav><label class="check-row" x-show="recovery.pointId && recovery.pointId!=='current' && !recovery.pointId.startsWith('full-')"><input type="checkbox" x-model="recovery.timeTravel" @change="loadRecoveryBrowse(recovery.path)"><span><strong>Dateien zum gewählten Stand anzeigen</strong><small>Gespeicherte Versionen und heutigen Bestand zusammenführen</small></span></label></div>
-            <div class="input-action"><input x-model="recovery.searchQuery" @keydown.enter.prevent="searchRecoveryFiles()" placeholder="Datei in allen Ständen suchen" aria-label="Dateisuche über alle Wiederherstellungspunkte"><button type="button" class="button secondary small" @click="searchRecoveryFiles()" :disabled="recovery.searchLoading || (recovery.searchQuery || '').trim().length < 2" x-text="recovery.searchLoading ? 'Sucht…' : 'Suchen'"></button></div>
-            <div class="snapshot-diff-list" x-show="recovery.searchResults.length" x-cloak><template x-for="hit in recovery.searchResults" :key="hit.point_id + ':' + hit.path"><div><code x-text="hit.path"></code><span x-text="hit.point_label + ' · ' + formatBytes(hit.size || 0)"></span><button type="button" class="button secondary small" @click="selectRecoverySearchResult(hit)">Im Punkt auswählen</button></div></template></div>
+            <div class="input-action">
+              <input x-model="recovery.searchQuery" @input="clearRecoverySearch()" @keydown.enter.prevent="searchRecoveryFiles()" maxlength="128" placeholder="Dateiname oder Pfad suchen" aria-label="Lokale und Cloud-Wiederherstellungspunkte durchsuchen">
+              <button type="button" class="button secondary small" @click="searchRecoveryFiles()" :disabled="!recovery.pair || recovery.searchLoading || (recovery.searchQuery || '').trim().length < 2" x-text="recovery.searchLoading ? 'Sucht…' : 'Suchen'"></button>
+            </div>
+            <p class="muted" role="status" x-show="recovery.searchCoverage" x-text="recoverySearchStatus()"></p>
+            <p class="inline-error" role="alert" x-show="recovery.searchError" x-text="recovery.searchError"></p>
+            <ul class="recovery-summary-list" x-show="recovery.searchResults.length" x-cloak>
+              <template x-for="hit in recovery.searchResults" :key="JSON.stringify([hit.point_id, hit.path])">
+                <li><code x-text="hit.path"></code><span x-text="hit.point_label + ' · ' + (hit.size == null ? 'Größe unbekannt' : formatBytes(hit.size))"></span><button type="button" class="button secondary small" @click="selectRecoverySearchResult(hit)">Für Restore auswählen</button></li>
+              </template>
+            </ul>
+            <div class="button-row" x-show="recovery.searchCoverage?.next_cursor || recovery.searchCoverage?.next_offset != null">
+              <button type="button" class="button secondary small" @click="continueRecoverySearch()" :disabled="recovery.searchLoading">Weitere Treffer suchen</button>
+            </div>
             <div class="recovery-file-list" :aria-busy="recovery.loading"><div class="loading-state" x-show="recovery.loading" role="status">Bestand wird geladen…</div><template x-for="item in recovery.items" :key="item.path"><div class="recovery-file-row"><template x-if="item.is_dir"><button type="button" class="picker-open" @click="loadRecoveryBrowse(item.path)"><span class="folder-icon" aria-hidden="true">□</span><span><strong x-text="item.name"></strong><small>Ordner öffnen</small></span></button></template><template x-if="!item.is_dir"><div class="inline-actions"><label class="check-row"><input type="checkbox" :checked="recovery.selectedPaths.includes(item.path)" :disabled="recovery.selectedPaths.length>=100 && !recovery.selectedPaths.includes(item.path)" @change="toggleRecoveryPath(item.path, $event.target.checked)"><span><strong class="mono" x-text="item.name"></strong><small x-text="item.size === null || item.size === undefined ? 'Größe unbekannt' : formatBytes(item.size)"></small></span></label><button type="button" class="button ghost small" @click="loadTimeTravelHistory(item)">Versionen</button><button type="button" class="button ghost small" x-show="recovery.pointId && recovery.pointId !== 'current'" @click="openTimeTravelDiff(item)">Diff zum Live-Stand</button></div></template></div></template><div class="empty-state compact" x-show="!recovery.loading && !recovery.error && !recovery.items.length"><strong>Keine Einträge an diesem Ort</strong></div></div>
             <div class="snapshot-diff stack" x-show="recovery.fileHistory?.path" x-cloak role="region" aria-label="Dateiversionen">
               <div class="panel-head">
@@ -1157,7 +1231,7 @@
                 </template>
               </div>
             </div>
-            <div class="recovery-browser-footer"><span x-text="recovery.selectedPaths.length + ' Einträge ausgewählt · höchstens 100'"></span><button class="button primary" @click="startSelectiveRestore()" :disabled="!recovery.selectedPaths.length || startBlocked()">Ausgewählte Dateien zurückholen</button></div>
+            <div class="recovery-browser-footer"><span x-text="recovery.selectedPaths.length + ' Einträge ausgewählt · höchstens 100'"></span><button class="button primary" x-ref="restoreSelectedButton" @click="startSelectiveRestore()" :disabled="!recovery.selectedPaths.length || startBlocked()">Ausgewählte Dateien zurückholen</button></div>
             <details class="console-disclosure"><summary>Erweiterte Optionen</summary>
               <label class="field recovery-size-limit"><span>Maximale Größe der Wiederherstellung (MiB)</span><input type="number" min="1" max="51200" x-model.number="recovery.maxTotalMb"></label>
               <div class="button-row" x-show="recovery.pointId && recovery.pointId !== 'current'">
@@ -1165,6 +1239,58 @@
                 <button class="button secondary" x-show="recovery.pointId.startsWith('full-')" @click="startFullStagedRestore(recovery.pointId)" :disabled="startBlocked()">Gesamten Stand zurückholen</button>
               </div>
             </details>
+          </article>
+          <article class="panel" data-workspace-group="restore" aria-labelledby="weekly-protection-heading">
+            <div class="panel-head">
+              <div><h3 id="weekly-protection-heading">Schutzbericht der letzten sieben Tage</h3></div>
+              <div class="button-row">
+                <button type="button" class="button secondary small" @click="loadWeeklyProtectionReport()" :disabled="recovery.weeklyReport.loading" x-text="recovery.weeklyReport.data ? 'Aktualisieren' : 'Bericht laden'"></button>
+                <a class="button secondary small" x-show="recovery.weeklyReport.data" href="/api/recovery/weekly-report/export">JSON laden</a>
+              </div>
+            </div>
+            <p class="loading-state" x-show="recovery.weeklyReport.loading" role="status">Bericht wird geladen…</p>
+            <p class="inline-error" x-show="recovery.weeklyReport.error" role="alert" x-text="recovery.weeklyReport.error"></p>
+            <template x-if="recovery.weeklyReport.data">
+              <div class="stack">
+                <p class="muted" x-text="formatDateTime(recovery.weeklyReport.data.current.from) + ' bis ' + formatDateTime(recovery.weeklyReport.data.current.until)"></p>
+                <div class="weekly-report-counts">
+                  <span x-text="recovery.weeklyReport.data.current.total + ' Läufe · davor ' + recovery.weeklyReport.data.previous.total"></span>
+                  <span x-text="((recovery.weeklyReport.data.current.by_status.error || 0) + (recovery.weeklyReport.data.current.by_status.stale || 0)) + ' fehlgeschlagen oder unterbrochen · davor ' + ((recovery.weeklyReport.data.previous.by_status.error || 0) + (recovery.weeklyReport.data.previous.by_status.stale || 0))"></span>
+                  <span x-text="(recovery.weeklyReport.data.current.by_kind.restoretest || 0) + ' Restore-Prüfungen · davor ' + (recovery.weeklyReport.data.previous.by_kind.restoretest || 0)"></span>
+                </div>
+                <ul class="recovery-summary-list">
+                  <template x-for="item in recovery.weeklyReport.data.overdue" :key="'overdue:' + item.name"><li><strong x-text="item.name"></strong><span>Sicherung überfällig</span><span x-text="item.last_success ? 'Letzter Erfolg am ' + formatDateTime(item.last_success) : 'Kein erfolgreicher Lauf erfasst'"></span></li></template>
+                  <template x-for="item in recovery.weeklyReport.data.incidents" :key="item.type + ':' + item.name"><li><strong x-text="item.name"></strong><span x-text="weeklyIncidentLabel(item)"></span><button type="button" class="button secondary small" x-show="item.job_id" @click="showJob({ id: item.job_id })">Lauf öffnen</button></li></template>
+                  <template x-for="item in recovery.weeklyReport.data.expiring" :key="'expiring:' + item.name"><li><strong x-text="item.name"></strong><span>Restore-Nachweis läuft ab</span><time x-text="formatDateTime(item.valid_until)"></time></li></template>
+                </ul>
+                <p class="muted" x-show="recovery.weeklyReport.data.quarantined" x-text="recovery.weeklyReport.data.quarantined + ' Datenwege in Quarantäne.'"></p>
+                <p class="muted" x-show="!recovery.weeklyReport.data.overdue.length && !recovery.weeklyReport.data.incidents.length && !recovery.weeklyReport.data.expiring.length && !recovery.weeklyReport.data.quarantined">Keine offenen Befunde im Bericht.</p>
+              </div>
+            </template>
+          </article>
+          <article class="panel" data-workspace-group="restore" aria-labelledby="recovery-calendar-pass-heading">
+            <div class="panel-head">
+              <div><h3 id="recovery-calendar-pass-heading">Recovery-Kalender &amp; Notfallpass</h3><p>Tagesabdeckung der letzten 14 Tage sowie maschinenlesbarer Notfallpass für den Ernstfall.</p></div>
+              <div class="button-row">
+                <button type="button" class="button secondary small" @click="loadRecoveryCalendar()" :disabled="recovery.calendar.loading" x-text="recovery.calendar.loading ? 'Lädt…' : 'Kalender laden'"></button>
+                <button type="button" class="button secondary small" @click="loadRecoveryPass()" :disabled="recovery.pass.loading" x-text="recovery.pass.loading ? 'Lädt…' : 'Notfallpass prüfen'"></button>
+                <a class="button secondary small" href="/api/recovery/pass/export">Notfallpass laden</a>
+              </div>
+            </div>
+            <p class="inline-error" x-show="recovery.calendar.error" role="alert" x-text="recovery.calendar.error"></p>
+            <p class="inline-error" x-show="recovery.pass.error" role="alert" x-text="recovery.pass.error"></p>
+            <div class="calendar-strip" x-show="(recovery.calendar.data?.days || []).length" role="list" aria-label="Sicherungsabdeckung der letzten 14 Tage">
+              <template x-for="day in (recovery.calendar.data?.days || [])" :key="day.date">
+                <div class="calendar-day" role="listitem" :class="day.failed ? 'error' : (day.ok ? 'ok' : 'neutral')" :title="day.date + ' · ' + (day.ok || 0) + ' OK, ' + (day.failed || 0) + ' Fehler'">
+                  <strong x-text="String(day.date || '').slice(5)"></strong>
+                  <small x-text="(day.ok || 0) + ' / ' + ((day.ok || 0) + (day.failed || 0))"></small>
+                </div>
+              </template>
+            </div>
+            <div class="inherit-note" x-show="recovery.pass.data" x-cloak>
+              <strong x-text="'Notfallpass erstellt: ' + formatDateTime(recovery.pass.data?.generated_at)"></strong>
+              <span x-text="' · ' + ((recovery.pass.data?.pairs || []).length) + ' Datenwege dokumentiert'"></span>
+            </div>
           </article>
           <article class="panel snapshot-diff" data-workspace-group="restore" x-show="recovery.diff" x-cloak><div class="panel-head"><div><h3>Bestandsvergleich</h3><p x-text="recovery.diff?.warning || ('Vergleich per ' + (recovery.diff?.verification || 'Metadaten'))"></p></div></div><p role="status" x-show="recovery.diff?.truncated">Der Vergleich wurde begrenzt. Weitere Änderungen können fehlen.</p><div class="diff-counts"><span x-text="(recovery.diff?.counts?.added || 0) + ' neu'"></span><span x-text="(recovery.diff?.counts?.changed || 0) + ' geändert'"></span><span x-text="(recovery.diff?.counts?.removed || 0) + ' fehlen im aktuellen Stand'"></span></div><div class="snapshot-diff-list"><template x-for="item in [...(recovery.diff?.added || []).map(item=>({...item, kind:'Neu'})), ...(recovery.diff?.changed || []).map(item=>({...item, kind:'Geändert'})), ...(recovery.diff?.removed || []).map(item=>({...item, kind:'Fehlt'})), ...(recovery.diff?.unverified || []).map(item=>({...item, kind:'Ungeprüft'}))].slice(0,500)" :key="item.kind + item.path"><div><code x-text="item.path"></code><span x-text="item.kind"></span><span x-text="item.size === undefined ? '' : formatBytes(item.size)"></span></div></template></div></article>
           <div class="recovery-secondary-grid">
@@ -1410,7 +1536,7 @@
                   <label class="check-row warning"><input type="checkbox" x-model="config.backup.allow_unsafe_rclone_args"><span><strong>Unsichere freie rclone-Flags erlauben</strong><small>Expertenmodus. Interne Schutzparameter könnten überschrieben werden.</small></span></label>
                   <label class="field"><span>Secure-Cookie</span><select x-model="config.web.secure_cookie"><option :value="false">Aus · direktes HTTP</option><option value="auto">Automatisch · HTTP/HTTPS</option><option :value="true">Erzwingen · ausschließlich HTTPS</option></select><small>Standard: automatisch. Hinter TLS-Proxys „Erzwingen“ wählen oder die HTTPS-Erkennung für die vertrauenswürdigen Proxy-Hops konfigurieren.</small></label>
                 </div>
-                <div class="form-grid two"><label class="field"><span>HSTS-Sekunden</span><input type="number" min="0" max="63072000" x-model.number="config.web.hsts_seconds"><small>Bei direktem HTTP auf 0 belassen.</small></label><label class="field"><span>Session-Laufzeit (Sekunden)</span><input type="number" min="300" x-model.number="config.web.session_max_age_seconds"></label></div>
+                <div class="form-grid three"><label class="field"><span>HSTS-Sekunden</span><input type="number" min="0" max="63072000" x-model.number="config.web.hsts_seconds"><small>Bei direktem HTTP auf 0 belassen.</small></label><label class="field"><span>Session-Laufzeit (Sekunden)</span><input type="number" min="300" x-model.number="config.web.session_max_age_seconds"></label><label class="field"><span>Inaktivitäts-Timeout (Sekunden)</span><input type="number" min="0" max="2592000" x-model.number="config.web.session_idle_timeout_seconds"><small>0 = aus; sonst mind. 300 Sek.</small></label></div>
                 <div class="panel-head"><div><span class="section-kicker">WebAuthn</span><h3>Passkeys und physische Sicherheitsschlüssel</h3><p>Trage die öffentliche HTTPS-Adresse deines Reverse-Proxys ein. Secure-Cookie muss dabei auf „Erzwingen“ stehen.</p></div><a class="button secondary" href="/security">Schlüssel verwalten</a></div>
                 <div class="form-grid two"><label class="field"><span>RP-ID</span><input class="mono" x-model.trim="config.web.webauthn_rp_id" placeholder="backup.example.de"><small>Nur DNS-Name, ohne Schema oder Port.</small></label><label class="field"><span>Öffentliche Origin</span><input class="mono" x-model.trim="config.web.webauthn_origin" placeholder="https://backup.example.de"><small>Exakte HTTPS-Origin, optional mit Port, ohne Pfad.</small></label></div>
               </article>
@@ -1470,6 +1596,18 @@
 
               <article class="panel" id="settings-panel-account" role="tabpanel" aria-labelledby="settings-tab-account" x-show="settingsTab==='account'">
                 <div class="panel-head"><div><span class="section-kicker">Passwortlos</span><h3>Passkeys und Sicherheitsschlüssel</h3><p>Registriere iCloud-Schlüsselbund, Windows Hello oder einen physischen FIDO2-Schlüssel.</p></div><a class="button secondary" href="/security">Sichere Anmeldung verwalten</a></div>
+                <div class="panel-head"><div><span class="section-kicker">Geräte</span><h3>Aktive Sitzungen</h3><p>Melde einzelne Geräte gezielt ab, ohne deine aktuelle Sitzung zu beenden.</p></div><div class="button-row"><button type="button" class="button secondary small" @click="loadSessions()" :disabled="sessions.loading" x-text="sessions.loading ? 'Lädt…' : 'Aktualisieren'"></button><button type="button" class="button danger ghost small" @click="revokeOtherSessions()" x-show="(sessions.items || []).length > 1">Andere abmelden</button></div></div>
+                <p class="inline-error" x-show="sessions.error" role="alert" x-text="sessions.error"></p>
+                <div class="session-list" x-show="(sessions.items || []).length">
+                  <template x-for="sess in sessions.items" :key="sess.sid">
+                    <div class="recovery-record">
+                      <strong x-text="sess.device"></strong>
+                      <span class="badge compact" :class="sess.current ? 'ok' : 'neutral'" x-text="sess.current ? 'Aktuelles Gerät' : 'Aktiv'"></span>
+                      <small x-text="(sess.ip || 'unbekannte IP') + ' · Zuletzt aktiv: ' + formatDateTime(sess.last_seen)"></small>
+                      <button type="button" class="button danger ghost small" x-show="!sess.current" @click="revokeDeviceSession(sess.sid)">Abmelden</button>
+                    </div>
+                  </template>
+                </div>
                 <div class="panel-head"><div><span class="section-kicker">Zugang</span><h3>Passwort ändern</h3></div></div>
                 <div class="form-grid one narrow"><label class="field"><span>Aktuelles Passwort</span><input type="password" x-model="pwChange.current" autocomplete="current-password"></label><label class="field"><span>Neues Passwort</span><input type="password" x-model="pwChange.new" autocomplete="new-password"><small>Mindestens 12 Zeichen.</small></label><label class="field"><span>Neues Passwort wiederholen</span><input type="password" x-model="pwChange.confirm" autocomplete="new-password"></label><button class="button primary" @click="changePassword()" :disabled="pending.password || !pwChange.current || pwChange.new.length<12 || pwChange.new!==pwChange.confirm" x-text="pending.password ? 'Ändert…' : 'Passwort ändern'"></button></div>
               </article>
@@ -1554,6 +1692,25 @@
       </div>
       <div class="modal-footer"><button class="button secondary" @click="closeQuick()">Abbrechen</button><button class="button primary" @click="runQuickSync()" :disabled="startBlocked() || pending.quick || !quick.remote || !quick.local" x-text="pending.quick ? 'Startet…' : 'Quick-Sync starten'"></button></div>
     </div>
+  </div>
+
+
+  <div class="modal" x-show="cloudTransfer.show" @click.self="closeCloudTransfer()" x-cloak>
+    <form class="modal-dialog" x-ref="cloudTransferDialog" role="dialog" aria-modal="true" aria-labelledby="cloud-transfer-title" tabindex="-1" @submit.prevent="runCloudTransfer()" :aria-busy="pending.cloudTransfer">
+      <div class="modal-head">
+        <h3 id="cloud-transfer-title">Cloud-Umzug</h3>
+        <button type="button" class="icon-button" @click="closeCloudTransfer()" :disabled="pending.cloudTransfer" aria-label="Cloud-Umzug schließen">×</button>
+      </div>
+      <div class="modal-content stack">
+        <label class="field"><span>Quellordner</span><div class="input-action"><input class="mono" x-model="cloudTransfer.source" placeholder="gdrive:/Dokumente"><button type="button" @click="openPicker('cloud-source-remote', -3)">Cloud-Quelle wählen</button></div></label>
+        <label class="field"><span>Zielordner</span><div class="input-action"><input class="mono" x-model="cloudTransfer.destination" placeholder="onedrive:/Dokumente"><button type="button" @click="openPicker('cloud-destination-remote', -3)">Cloud-Ziel wählen</button></div></label>
+        <p class="muted">Wähle zwei verschiedene Cloud-Verbindungen. Vorhandene Dateien werden weder gelöscht noch überschrieben. Die Prüfung liest beide Kopien und kann Cloud-Datenverkehr verursachen.</p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="button secondary" @click="closeCloudTransfer()" :disabled="pending.cloudTransfer">Abbrechen</button>
+        <button class="button primary" type="submit" :disabled="startBlocked() || !cloudTransferReady()" x-text="pending.cloudTransfer ? 'Startet…' : 'Kopieren und prüfen'"></button>
+      </div>
+    </form>
   </div>
 
   <!-- Remote setup uses the questions provided by the installed rclone. -->
@@ -1698,9 +1855,10 @@
     <div class="modal-dialog picker-dialog" x-ref="pickerDialog" role="dialog" aria-modal="true" aria-labelledby="picker-dialog-title" tabindex="-1">
       <div class="modal-head"><div><span class="section-kicker" x-text="picker.kind==='remote' ? 'Cloud · rclone Remote' : 'Lokales Dateisystem'"></span><h3 id="picker-dialog-title">Ordner auswählen</h3></div><button class="icon-button" @click="closePicker()" aria-label="Ordnerauswahl schließen">×</button></div>
       <div class="picker-kind-switch" x-show="pickerCanSwitchKind()" role="group" aria-label="Zieltyp auswählen"><button class="button small" :class="picker.kind==='remote' ? 'primary' : 'secondary'" @click="switchPickerKind('remote')" :aria-pressed="picker.kind==='remote'">Cloud</button><button class="button small" :class="picker.kind==='local' ? 'primary' : 'secondary'" @click="switchPickerKind('local')" :aria-pressed="picker.kind==='local'">Lokal</button><span>Cloud-Ziel oder lokalen Zielordner wählen</span></div>
-      <div class="picker-toolbar"><button class="icon-button" @click="loadPicker(picker.parent)" :disabled="picker.loading || picker.parent===null || picker.parent===picker.current" title="Eine Ebene höher" aria-label="Eine Ordnerebene höher">↑</button><nav class="picker-breadcrumbs" aria-label="Ordnerpfad"><template x-for="(crumb, crumbIndex) in pickerBreadcrumbs()" :key="crumb.path"><span class="picker-crumb"><button type="button" @click="loadPicker(crumb.path)" :disabled="picker.loading || crumb.path===picker.current" :aria-current="crumb.path===picker.current ? 'location' : null" x-text="crumb.label"></button><span x-show="crumbIndex < pickerBreadcrumbs().length - 1" aria-hidden="true">/</span></span></template></nav><label class="search-field compact-search"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></span><input x-model="picker.search" placeholder="Ordner filtern" aria-label="Ordnerliste filtern"></label></div>
+      <div class="picker-toolbar"><button class="icon-button" @click="loadPicker(picker.parent)" :disabled="picker.loading || picker.parent===null || picker.parent===picker.current" title="Eine Ebene höher" aria-label="Eine Ordnerebene höher">↑</button><nav class="picker-breadcrumbs" aria-label="Ordnerpfad"><template x-for="(crumb, crumbIndex) in pickerBreadcrumbs()" :key="crumb.path"><span class="picker-crumb"><button type="button" @click="loadPicker(crumb.path)" :disabled="picker.loading || crumb.path===picker.current" :aria-current="crumb.path===picker.current ? 'location' : null" x-text="crumb.label"></button><span x-show="crumbIndex < pickerBreadcrumbs().length - 1" aria-hidden="true">/</span></span></template></nav><label class="search-field compact-search"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></span><input x-model="picker.search" @keydown.enter.prevent="searchPicker()" maxlength="128" placeholder="Ordnername" aria-label="Ordner nach Namen suchen"></label><button type="button" class="button secondary small" @click="searchPicker()" :disabled="picker.loading">Ordner suchen</button></div>
       <button type="button" class="button secondary" x-show="picker.kind==='remote' && !picker.current" @click="openRemoteSetup()">Neues Remote einbinden</button>
       <div class="picker-list">
+        <p class="muted" x-show="!picker.loading && picker.truncated" role="status" x-text="picker.serverQuery ? 'Die Suche hat ihre Grenze erreicht. Versuche einen genaueren Ordnernamen oder gib den Pfad direkt ein.' : 'Die Liste ist begrenzt. Suche nach einem Ordnernamen, um weitere Ordner zu finden.'"></p>
         <div class="loading-state" x-show="picker.loading" role="status" aria-live="polite">Verzeichnis wird geladen…</div>
         <div class="inline-error panel-error" x-show="!picker.loading && picker.error" role="alert"><span x-text="picker.error"></span><button class="button secondary small" @click="loadPicker(picker.current)">Erneut versuchen</button></div>
         <template x-for="entry in pickerEntries()" :key="entry.path"><div class="picker-row"><button class="picker-open" @click="loadPicker(entry.path)" :aria-label="'Ordner öffnen: ' + entry.name"><span class="folder-icon" aria-hidden="true" x-text="entry.pbs ? '◈' : (entry.is_mount ? '▣' : '□')"></span><span><strong x-text="entry.name"></strong><small class="mono" x-text="entry.path"></small></span></button><button class="picker-select" @click="pickPath(entry.path)" :aria-label="'Ordner wählen: ' + entry.name">Wählen</button></div></template>
@@ -1718,12 +1876,22 @@
       <div class="modal-content job-detail-content">
         <div class="loading-state modal-loading" x-show="jobModal.loading" role="status" aria-live="polite">Jobdetails werden geladen…</div>
         <div class="job-detail-facts"><div><small>Jobdefinition</small><strong x-text="jobModal.job?.definition_name || 'Manueller Lauf'"></strong></div><div><small>Konfigurationsstand</small><strong class="mono" x-text="jobModal.job?.config_revision || '—'"></strong></div><div><small>Gestartet</small><strong x-text="formatDateTime(jobModal.job?.started_at)"></strong></div><div><small>Beendet</small><strong x-text="formatDateTime(jobModal.job?.ended_at)"></strong></div><div><small>Dauer</small><strong x-text="jobModal.job?.ended_at ? formatDur(jobModal.job.ended_at-jobModal.job.started_at) : 'Läuft'"></strong></div><div><small>Log</small><strong x-text="jobModal.job?.log_file ? 'Vorhanden' : 'Kein Log'"></strong></div></div>
-        <div class="button-row" x-show="canRetryJob(jobModal.job)"><button class="button primary" @click="retryJob(jobModal.job)" :disabled="pending.retry || lockdownState.active" x-text="pending.retry ? 'Startet…' : 'Job erneut starten'"></button><small>Nur mit unveränderter Jobdefinition und gleichem Konfigurationsstand.</small></div>
+        <div class="button-row" x-show="canRetryJob(jobModal.job) || jobModal.job?.retry_failed_pairs?.length">
+          <button class="button primary" x-show="jobModal.job?.retry_failed_pairs?.length" @click="retryJob(jobModal.job, true)" :disabled="pending.retry || lockdownState.active" x-text="pending.retry ? 'Startet…' : 'Nur fehlgeschlagene Datenwege erneut starten'"></button>
+          <button class="button secondary" x-show="canRetryJob(jobModal.job)" @click="retryJob(jobModal.job)" :disabled="pending.retry || lockdownState.active">Gesamten Job erneut starten</button>
+          <small>Nur mit unveränderter Jobdefinition und gleichem Konfigurationsstand.</small>
+        </div>
         <div class="button-row" x-show="jobModal.job?.dry_run && ['backup', 'quicksync'].includes(jobModal.job?.kind)"><button class="button primary" @click="openPreflight(jobModal.job)" :disabled="jobModal.job?.status === 'running'">Änderungsmatrix</button><small>Geplante Kopien, Löschungen und Verschiebungen dieses Probelaufs prüfen und einzelne Pfade vor dem produktiven Start abwählen.</small></div>
         <div class="button-row" x-show="quickPromotion?.jobId===jobModal.job?.id && jobModal.job?.status==='ok'"><button class="button secondary" @click="promoteQuickSync()">Als deaktivierten Datenweg übernehmen</button><small>Der Entwurf wird nicht automatisch aktiviert. Prüfe Richtung, Pfade und Schutzregeln vor dem Speichern.</small></div>
-        <div class="inline-error" x-show="jobModal.job?.kind === 'backup' && ['error','cancelled','stale'].includes(jobModal.job?.status) && !canRetryJob(jobModal.job)">Dieser ältere Lauf ist nicht sicher an eine Jobdefinition gebunden. Prüfe den aktuellen Jobplan und starte ihn dort neu.</div>
+        <div class="inline-error" x-show="jobModal.job?.kind === 'backup' && ['error','cancelled','stale'].includes(jobModal.job?.status) && !canRetryJob(jobModal.job) && !jobModal.job?.retry_failed_pairs?.length">Dieser Lauf kann hier nicht wiederholt werden. Prüfe den aktuellen Jobplan und starte ihn dort neu.</div>
         <div class="job-detail-facts" x-show="jobModal.job?.kind === 'bootdrill' && jobModal.job?.summary"><div><small>Bootfähig</small><strong x-text="jobModal.job?.summary?.bootable ? 'Ja' : 'Nein'"></strong></div><div><small>Snapshot</small><strong class="mono" x-text="jobModal.job?.summary?.snapshot || '—'"></strong></div><div><small>Bis Guest Agent</small><strong x-text="jobModal.job?.summary?.seconds_to_agent != null ? jobModal.job.summary.seconds_to_agent + ' s' : '—'"></strong></div><div><small>KVM</small><strong x-text="jobModal.job?.summary?.kvm ? 'Ja' : 'Nein, emuliert'"></strong></div></div>
         <div class="alert error" x-show="jobModal.job?.kind === 'bitrotscrub' && bitrotMismatches(jobModal.job?.summary).length"><span class="alert-icon" aria-hidden="true">!</span><div><strong x-text="'Abweichende Prüfsummen: ' + bitrotMismatches(jobModal.job?.summary).length"></strong><ul class="bitrot-list"><template x-for="item in bitrotMismatches(jobModal.job?.summary)" :key="item.pair + item.path"><li><span x-text="item.pair + ': '"></span><code x-text="item.path"></code><small class="mono" x-text="'erwartet ' + String(item.expected || '').slice(0, 12) + '… · aktuell ' + String(item.actual || '').slice(0, 12) + '…'"></small></li></template></ul></div></div>
+
+        <div class="job-detail-facts" x-show="jobModal.job?.kind === 'cloudtransfer' && jobModal.job?.summary">
+          <div><small>Quelle</small><strong class="mono" x-text="jobModal.job?.summary?.source"></strong></div>
+          <div><small>Ziel</small><strong class="mono" x-text="jobModal.job?.summary?.destination"></strong></div>
+          <div><small>Inhaltsprüfung</small><strong x-text="jobModal.job?.summary?.verified ? 'Bestanden' : 'Unvollständig'"></strong></div>
+        </div>
         <div class="job-detail-grid">
           <div><h4 class="subheading">Zusammenfassung</h4><pre class="code-block summary-json" x-text="prettyJson(jobModal.job?.summary)"></pre></div>
           <div class="log-pane"><div class="log-toolbar"><h4 class="subheading">Logausgabe</h4><div class="job-filter-chips" role="group" aria-label="Logzeilen filtern"><button type="button" :aria-pressed="jobModal.logFilter==='all'" :class="jobModal.logFilter==='all' && 'active'" @click="setJobLogFilter('all')">Alle</button><button type="button" :aria-pressed="jobModal.logFilter==='errors'" :class="jobModal.logFilter==='errors' && 'active'" @click="setJobLogFilter('errors')">Fehler &amp; Warnungen</button><button type="button" :aria-pressed="jobModal.logFilter==='transfers'" :class="jobModal.logFilter==='transfers' && 'active'" @click="setJobLogFilter('transfers')">Übertragen / Gelöscht</button></div><label class="search-field compact-search"><span class="icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.6-3.6"/></svg></span><input x-model="jobModal.logSearch" placeholder="Im Log suchen" aria-label="Logausgabe durchsuchen"></label><label class="auto-refresh"><input type="checkbox" x-model="jobModal.autoRefresh"> Automatisch aktualisieren</label><button class="button ghost" @click="jumpToLogError()" :disabled="jobModal.logLoading">Zum Fehler</button><button class="button ghost" @click="loadJobLog()" :disabled="jobModal.logLoading" x-text="jobModal.logLoading ? 'Lädt…' : 'Neu laden'"></button><button class="button ghost" @click="copyLog()" :disabled="jobModal.logLoading">Kopieren</button><button class="button ghost" @click="downloadJobLog()" :disabled="!jobModal.job?.log_file">Download</button></div><pre class="code-block live-log" :aria-busy="jobModal.logLoading"><span x-show="jobModal.logLoading">Log wird geladen…</span><template x-if="!jobModal.logLoading"><template x-for="(line, lineIndex) in filteredLogLines()" :key="lineIndex"><span class="live-log-line" :class="line.level" x-text="line.text + (lineIndex < filteredLogLines().length - 1 ? '\n' : '')"></span></template></template><span x-show="!jobModal.logLoading && !filteredLog()">(kein Loginhalt)</span></pre></div>
@@ -1775,7 +1943,7 @@
       <div class="modal-content stack">
         <div class="loading-state" x-show="preflight.loading" role="status">Änderungen werden aus dem Probelauf-Protokoll gelesen…</div>
         <div class="inline-error" role="alert" x-show="preflight.error" x-text="preflight.error"></div>
-        <p class="muted" x-show="preflight.data && preflight.kind === 'backup'">Angehakte Zeilen werden beim produktiven Start ausgeführt, abgewählte Pfade für diesen Lauf ausgenommen (höchstens 200 je Datenweg).</p>
+        <p class="muted" x-show="canStartPreflightRun()">Du kannst bis zu 200 angezeigte Pfade pro Datenweg vom produktiven Lauf ausnehmen.</p>
         <template x-for="pair in (preflight.data?.pairs || [])" :key="pair.name || 'quicksync'">
           <section class="stack">
             <div class="panel-head"><div><h4 class="subheading" x-text="pair.name || 'Quick-Sync'"></h4><small class="muted" x-text="(pair.direction || '—') + ' · ' + (pair.mode || '—')"></small></div>
@@ -1783,13 +1951,13 @@
             <p class="error-text" x-show="pair.error" x-text="pair.error"></p>
             <p class="muted" x-show="!pair.error && !pair.matrix">Für diesen Datenweg liegt kein Probelauf-Protokoll vor.</p>
             <p class="muted" x-show="pair.matrix && !(pair.rows || []).length">Keine Änderungen geplant.</p>
-            <p class="muted" x-show="pair.matrix?.truncated">Die Liste ist gekürzt; die Zähler umfassen alle geplanten Änderungen.</p>
+            <p class="muted" x-show="pair.matrix?.truncated">Die Liste ist gekürzt. Weitere geplante Änderungen können fehlen.</p>
             <p class="muted" x-show="pair.direction === 'bisync' && (pair.rows || []).length">Bei bisync keine Abwahl möglich.</p>
             <div class="table-scroll responsive-table-wrap" x-show="(pair.rows || []).length" tabindex="0" :aria-label="'Geplante Änderungen ' + (pair.name || 'Quick-Sync')">
               <table class="table responsive-table">
-                <thead><tr><th x-show="preflight.kind === 'backup' && pair.direction !== 'bisync'">Ausführen</th><th>Art</th><th>Pfad</th><th>Details</th></tr></thead>
+                <thead><tr><th x-show="canStartPreflightRun() && pair.direction !== 'bisync'">Ausführen</th><th>Art</th><th>Pfad</th><th>Details</th></tr></thead>
                 <tbody><template x-for="(row, rowIndex) in (pair.rows || [])" :key="rowIndex"><tr>
-                  <td data-label="Ausführen" x-show="preflight.kind === 'backup' && pair.direction !== 'bisync'"><input type="checkbox" :checked="!preflight.excluded[pair.name]?.[row.path]" @change="preflight.excluded[pair.name][row.path] = !$event.target.checked" :aria-label="row.label + ' ausführen: ' + row.path"></td>
+                  <td data-label="Ausführen" x-show="canStartPreflightRun() && pair.direction !== 'bisync'"><input type="checkbox" :checked="!preflight.excluded[pair.name]?.[row.path]" @change="preflight.excluded[pair.name][row.path] = !$event.target.checked" :aria-label="row.label + ' ausführen: ' + row.path"></td>
                   <td data-label="Art"><span class="badge compact" :class="row.tone" x-text="row.label"></span></td>
                   <td data-label="Pfad" class="mono path-cell" x-text="row.path"></td>
                   <td data-label="Details" class="path-cell" x-text="row.detail"></td>
@@ -1800,7 +1968,7 @@
         </template>
       </div>
       <div class="modal-footer">
-        <small class="muted" x-show="preflight.kind === 'backup' && !preflight.data?.config_revision">Dieser alte Lauf hat keinen gebundenen Konfigurationsstand. Bitte einen neuen Probelauf erstellen.</small><small class="muted" x-show="preflight.kind === 'quicksync'">Für den produktiven Lauf Quick-Sync ohne Probelauf erneut starten.</small>
+        <small class="muted" x-show="preflight.kind === 'backup' && preflight.data?.start_blocked_reason" x-text="preflight.data?.start_blocked_reason"></small><small class="muted" x-show="preflight.kind === 'quicksync'">Für den produktiven Lauf Quick-Sync ohne Probelauf erneut starten.</small>
         <small class="muted" x-show="preflightExcludedCount()" x-text="preflightExcludedCount() + ' Pfade abgewählt'"></small>
         <button class="button secondary" @click="closePreflight()">Schließen</button>
         <button class="button danger" x-show="canStartPreflightRun()" @click="startPreflightRun()" :disabled="startBlocked()"><span x-show="!pending.backup">Produktiv starten</span><span x-show="pending.backup">Startet…</span></button>

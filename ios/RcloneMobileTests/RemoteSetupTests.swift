@@ -3,6 +3,15 @@ import XCTest
 @testable import RcloneMobile
 
 final class RemoteSetupTests: XCTestCase {
+    func testLoopbackOnlyAcceptsMatchingOAuthStateAndPath() {
+        let accepts = LocalOAuthLoopbackServer.acceptsCallback
+        XCTAssertTrue(accepts("/?state=expected&code=abc", 53682, "/", "expected"))
+        XCTAssertFalse(accepts("/?code=abc", 53682, "/", "expected"))
+        XCTAssertFalse(accepts("/?state=other&code=abc", 53682, "/", "expected"))
+        XCTAssertFalse(accepts("/other?state=expected&code=abc", 53682, "/", "expected"))
+        XCTAssertFalse(accepts("/?state=expected&code=", 53682, "/", "expected"))
+    }
+
     func testGoogleDriveSetupEncodesOwnClientWithoutGooglePassword() throws {
         let start = RemoteSetupStart(name: "gdrive", provider: "drive", express: true,
             clientId: "fixture.apps.googleusercontent.com", clientSecret: "fixture-client-secret",

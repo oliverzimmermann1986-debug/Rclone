@@ -78,6 +78,7 @@ struct DeviceVaultView: View {
     private var navigationContent: some View {
         vaultList
             .listStyle(.insetGrouped)
+            .sicherpfadGlassScreen()
             .navigationTitle("Geräte-Vault")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -95,6 +96,9 @@ struct DeviceVaultView: View {
             heroSection
             destinationSection
             importSection
+            if !model.isDemoMode {
+                AlbumBackupSection(scope: queueScope, pairName: selectedPairName)
+            }
             inboxSection
             importProgressSection
             unassignedSection
@@ -520,6 +524,7 @@ struct DeviceVaultView: View {
         do {
             _ = try await model.withCurrentClient { try await $0.removeVaultLocalCopy(uploadID: item.id, currentPassword: removalPassword) }
             pendingRemoval = nil
+            VaultFilesLocation.signalChanges()
             await loadLibrary()
         } catch { transfer.errorMessage = error.localizedDescription; pendingRemoval = nil }
     }
@@ -678,11 +683,7 @@ private struct VaultHeroCard: View {
                 .foregroundStyle(.secondary)
         }
         .padding(20)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 26, style: .continuous)
-                .stroke(.green.opacity(0.15), lineWidth: 1)
-        }
+        .sicherpfadGlassCard(cornerRadius: 28, accent: SicherpfadGlassPalette.emerald, prominent: true)
     }
 }
 

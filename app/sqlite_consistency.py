@@ -23,21 +23,29 @@ _MAX_SQLITE_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 _IGNORE_DIRS = {SNAPSHOT_DIR_NAME, ".rclone-versions", ".zfs"}
 
 
-def is_sqlite_file(path: Path) -> bool:
+def _raise_scan_error(error: OSError) -> None:
+    raise error
+
+
+def is_sqlite_file(path: Path, *, strict: bool = False) -> bool:
     try:
         st = path.lstat()
     except OSError:
+        if strict:
+            raise
         return False
     if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
         return False
     if path.suffix.lower() not in _SQLITE_SUFFIXES:
         return False
-    if st.st_size <= 0 or st.st_size > _MAX_SQLITE_BYTES:
+    if st.st_size <= 0:
         return False
     try:
         with path.open("rb") as handle:
             header = handle.read(len(SQLITE_HEADER))
     except OSError:
+        if strict:
+            raise
         return False
     return header == SQLITE_HEADER
 
@@ -58,6 +66,16 @@ def _ensure_safe_parent(snapshot_root: Path, rel_path: Path) -> Path:
 
 
 def _backup_single_sqlite(src: Path, dst: Path) -> int:
+    from .jobs.rclone_sync import _local_endpoint_parent_guard
+
+    trusted, explanation = _local_endpoint_parent_guard(src)
+    if not trusted:
+        raise ValueError(f"Unsicherer SQLite-Quellpfad: {explanation}")
+    source_info = src.lstat()
+    if not stat.S_ISREG(source_info.st_mode):
+        raise ValueError(f"SQLite-Quelle ist keine reguläre Datei: {src}")
+    if source_info.st_size > _MAX_SQLITE_BYTES:
+        raise ValueError("SQLite-Datenbank überschreitet das Snapshot-Limit von 2 GiB.")
     dst.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent)
@@ -65,8 +83,14 @@ def _backup_single_sqlite(src: Path, dst: Path) -> int:
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        src_conn = sqlite3.connect(f"file:{src.as_posix()}?mode=ro", uri=True)
+        src_conn = sqlite3.connect(f"{src.absolute().as_uri()}?mode=ro", uri=True)
         try:
+            opened_info = src.lstat()
+            if not stat.S_ISREG(opened_info.st_mode) or (
+                opened_info.st_dev,
+                opened_info.st_ino,
+            ) != (source_info.st_dev, source_info.st_ino):
+                raise ValueError(f"SQLite-Quellpfad wurde beim Öffnen ersetzt: {src}")
             dst_conn = sqlite3.connect(str(tmp_path))
             try:
                 src_conn.backup(dst_conn)
@@ -138,6 +162,8 @@ def _cleanup_stale_snapshots(
 def backup_sqlite_directory(
     local_path: str, *, max_scan_entries: int = 25_000
 ) -> dict[str, Any]:
+    from .jobs.rclone_sync import _local_endpoint_parent_guard
+
     cleaned = str(local_path or "").strip()
     if not cleaned or is_remote(cleaned):
         raise ValueError("SQLite-Backup erfordert einen lokalen Verzeichnispfad")
@@ -158,14 +184,21 @@ def backup_sqlite_directory(
 
     try:
         for current, directories, filenames in bounded_walk(
-            root, max_entries=max(1, int(max_scan_entries))
+            root,
+            max_entries=max(1, int(max_scan_entries)),
+            onerror=_raise_scan_error,
         ):
             directories[:] = [d for d in directories if d not in _IGNORE_DIRS]
             directories.sort()
             filenames.sort()
             for filename in filenames:
                 candidate = current / filename
-                if not is_sqlite_file(candidate):
+                if candidate.suffix.lower() not in _SQLITE_SUFFIXES:
+                    continue
+                trusted, explanation = _local_endpoint_parent_guard(candidate)
+                if not trusted:
+                    raise ValueError(f"Unsicherer SQLite-Quellpfad: {explanation}")
+                if not is_sqlite_file(candidate, strict=True):
                     continue
                 rel = candidate.relative_to(root)
                 rel_posix = rel.as_posix()
@@ -184,11 +217,12 @@ def backup_sqlite_directory(
         truncated = True
 
     active_set = set(backed_up) | {item["file"] for item in failed}
-    stale_removed = _cleanup_stale_snapshots(
-        root,
-        snapshot_root,
-        active_set,
-        max_scan_entries=max_scan_entries,
+    stale_removed = (
+        []
+        if truncated or failed
+        else _cleanup_stale_snapshots(
+            root, snapshot_root, active_set, max_scan_entries=max_scan_entries
+        )
     )
 
     return {
@@ -228,6 +262,14 @@ def sqlite_consistent_source(pair: Mapping[str, Any]) -> Iterator[dict[str, Any]
         )
 
     result = backup_sqlite_directory(local)
+    if result["failed"]:
+        failure = result["failed"][0]
+        raise RuntimeError(
+            f"SQLite-Snapshot unvollständig; Sicherung gestoppt. "
+            f"{failure['file']}: {failure['error']}"
+        )
+    if result["truncated"]:
+        raise RuntimeError("SQLite-Snapshot unvollständig; Sicherung gestoppt")
     yield result
 
 

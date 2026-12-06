@@ -122,6 +122,45 @@ def test_changed_pair_id_cannot_hide_backup_dir_change(tmp_path):
     assert api_config._sensitive_config_changed(old, new) is True
 
 
+def test_destructive_pair_permission_and_limit_require_stepup(tmp_path):
+    assert _changed(tmp_path, lambda _backup, pair: pair.update(allow_delete=True))
+
+    old = _config(tmp_path)
+    old["backup"]["pairs"][0].update(allow_delete=True, max_delete=10)
+    new = copy.deepcopy(old)
+    new["backup"]["pairs"][0]["max_delete"] = 100
+    assert api_config._sensitive_config_changed(old, new)
+
+    new = copy.deepcopy(old)
+    new["backup"]["pairs"][0].update(id="b" * 32, max_delete=100)
+    assert api_config._sensitive_config_changed(old, new)
+
+    new = copy.deepcopy(old)
+    new["backup"]["pairs"][0]["max_delete"] = 10
+    assert not api_config._sensitive_config_changed(old, new)
+
+    old["backup"]["pairs"][0].update(enabled=False, allow_delete=True)
+    new = copy.deepcopy(old)
+    new["backup"]["pairs"][0]["enabled"] = True
+    assert api_config._sensitive_config_changed(old, new)
+
+
+def test_effective_global_limit_and_pair_filters_require_stepup(tmp_path):
+    old = _config(tmp_path)
+    old["backup"]["tuning"] = {"max_delete": 10}
+    old["backup"]["pairs"][0]["allow_delete"] = True
+    new = copy.deepcopy(old)
+    new["backup"]["tuning"]["max_delete"] = 100
+    assert api_config._sensitive_config_changed(old, new)
+
+    new = copy.deepcopy(old)
+    new["backup"]["pairs"][0]["exclude"] = "*.important"
+    assert api_config._sensitive_config_changed(old, new)
+
+    new["backup"]["pairs"][0]["id"] = "b" * 32
+    assert api_config._sensitive_config_changed(old, new)
+
+
 class _AuditDB:
     def audit_add(self, *_args, **_kwargs) -> None:
         return None
@@ -150,3 +189,25 @@ def test_route_requires_password_for_aggressive_lifecycle(tmp_path, monkeypatch)
     assert raised.value.status_code == 403
     assert raised.value.detail["reauth_required"] is True
     assert store.get("backup", "versions_lifecycle", "enabled") is False
+
+
+def test_route_requires_password_before_enabling_pair_deletes(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(_config(tmp_path)), encoding="utf-8")
+    store = Config(path)
+    candidate, revision = store.snapshot_with_revision()
+    candidate["_revision"] = revision
+    candidate["backup"]["pairs"][0]["allow_delete"] = True
+    monkeypatch.setattr(api_config, "get_config", lambda: store)
+    monkeypatch.setattr(api_config, "get_db", lambda: _AuditDB())
+    request = Request(
+        {"type": "http", "method": "PUT", "path": "/api/config", "headers": []}
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        api_config.update_config(
+            request, api_config.ConfigUpdate(config=candidate), user="admin"
+        )
+    assert raised.value.status_code == 403
+    assert raised.value.detail["reauth_required"] is True
+    assert not store.get("backup", "pairs")[0].get("allow_delete", False)

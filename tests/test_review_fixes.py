@@ -29,6 +29,7 @@ def test_user_filter_group_order_keeps_excludes_ahead_of_includes():
         "- /Sicherpfad/**",
         "- /.sicherpfad-snapshots/**",
         "- /.rclone-versions/**",
+        "- /.zfs/**",
         "- /tmp/x.txt",
         "- *.tmp",
         "- cache/**",
@@ -50,7 +51,7 @@ def test_build_pair_command_puts_excludes_right_after_protection():
         pair, [], True, config_snapshot={"backup": {}}, exclude_paths=["a.txt"]
     )
     filters = [cmd[i + 1] for i, token in enumerate(cmd) if token == "--filter"]
-    assert filters.index("- /a.txt") == 3
+    assert filters.index("- /a.txt") == 4
     assert filters.index("- /a.txt") < filters.index("+ keep/**")
 
 

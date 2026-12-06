@@ -70,13 +70,14 @@ def test_main_template_has_unique_ids_and_required_navigation():
 
 def test_template_direct_calls_exist_in_alpine_component():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
-    javascript = _app_javascript()
+    workspace = (STATIC / "workspace.js").read_text(encoding="utf-8")
+    javascript = _app_javascript() + "\n" + workspace
     parser = _TemplateParser()
     parser.feed(html)
 
     methods = set(
         re.findall(
-            r"^\s{2}(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^\n]*\)\s*\{",
+            r"^ +(?:async\s+)?([A-Za-z_$][\w$]*)\s*\([^\n]*\)\s*\{",
             javascript,
             re.MULTILINE,
         )
@@ -229,7 +230,7 @@ def test_pbs_ui_has_safe_defaults_status_polling_and_job_filter():
     javascript = _app_javascript()
 
     assert (
-        "status: { backup: null, check: null, quicksync: null, restoretest: null, pbs: null, bitrotscrub: null, bootdrill: null, recovery: null }"
+        "status: { backup: null, check: null, quicksync: null, restoretest: null, pbs: null, bitrotscrub: null, cloudtransfer: null, bootdrill: null, recovery: null }"
         in javascript
     )
     assert "keep: { keep_last: 0, keep_daily: 7, keep_weekly: 4" in javascript
@@ -240,7 +241,7 @@ def test_pbs_ui_has_safe_defaults_status_polling_and_job_filter():
     assert "if (this.status?.pbs || this.pbs.status?.running)" in javascript
     assert 'value="pbs">PBS-Backup' in html
     assert (
-        "['', 'backup', 'check', 'quicksync', 'restoretest', 'pbs', 'bitrotscrub', 'bootdrill']"
+        "['', 'backup', 'check', 'quicksync', 'restoretest', 'pbs', 'bitrotscrub', 'cloudtransfer', 'bootdrill']"
         in javascript
     )
     assert "this.status?.restoretest" in javascript
@@ -305,6 +306,7 @@ def test_dialog_focus_accessibility_and_loading_contracts():
         "currentPasswordDialog",
         "planDialog",
         "quickDialog",
+        "cloudTransferDialog",
         "pickerDialog",
         "jobDialog",
         "remoteSetupDialog",
@@ -316,7 +318,7 @@ def test_dialog_focus_accessibility_and_loading_contracts():
     ):
         assert f'x-ref="{ref_name}"' in html
         assert f"return this.$refs.{ref_name}" in javascript
-    assert html.count('aria-modal="true"') == 13
+    assert html.count('aria-modal="true"') == 14
     assert "focusableElements(dialog)" in javascript
     assert "restoreDialogFocus()" in javascript
     assert "dialogFocusStack.push(document.activeElement)" in javascript
@@ -431,7 +433,8 @@ def test_pwa_caches_only_versioned_static_allowlist_and_has_install_icon():
     assert '"sizes": "1024x1024"' in manifest
     assert '"purpose": "any"' in manifest
     assert "const CACHE_PREFIX = 'rclone-sync-static-'" in service_worker
-    assert "const CACHE_NAME = `${CACHE_PREFIX}v6`" in service_worker
+    assert "const CACHE_NAME = `${CACHE_PREFIX}v7`" in service_worker
+    assert "'/static/glass.css'" in service_worker
     assert "'/static/alpine-expressions.js'" in service_worker
     for module in APP_MODULES:
         assert f"'/static/{module}'" in service_worker
@@ -664,7 +667,7 @@ def test_tags_conflicts_versions_bandwidth_preflight_diff_and_crypt_are_wired():
     assert "openPreflight(jobModal.job)" in html
     assert "Bei bisync keine Abwahl möglich" in html
     assert (
-        "{ exclude_paths: this.preflightExcludes(), expected_revision: state.data.config_revision }"
+        "{ exclude_paths: excludePaths, expected_revision: state.data.config_revision }"
         in javascript
     )
     # Restore-Diff: Farbe plus Symbol.

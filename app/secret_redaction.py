@@ -124,16 +124,29 @@ def _redact_url(raw_url: str, placeholder: str) -> str:
         if parsed.port is not None:
             host = f"{host}:{parsed.port}"
         netloc = f"{placeholder}@{host}" if parsed.username is not None else host
-        query = urlencode(
-            [
-                (key, placeholder if is_secret_key(key) else value)
-                for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-            ],
-            doseq=True,
-        )
+
+        def redact_parameters(value: str) -> str:
+            return urlencode(
+                [
+                    (key, placeholder if is_secret_key(key) else item)
+                    for key, item in parse_qsl(value, keep_blank_values=True)
+                ],
+                doseq=True,
+            )
+
+        query = redact_parameters(parsed.query)
+        # OAuth implicit-flow responses commonly put tokens after '#'. Keep
+        # ordinary anchors intact, but treat fragment parameters like a query.
+        fragment = parsed.fragment
+        if "=" in fragment:
+            prefix, marker, parameters = fragment.partition("?")
+            fragment = (
+                prefix + marker + redact_parameters(parameters)
+                if marker
+                else redact_parameters(fragment)
+            )
         return (
-            urlunsplit((parsed.scheme, netloc, parsed.path, query, parsed.fragment))
-            + trailing
+            urlunsplit((parsed.scheme, netloc, parsed.path, query, fragment)) + trailing
         )
     except ValueError:
         return placeholder + trailing

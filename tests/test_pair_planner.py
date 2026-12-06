@@ -36,6 +36,16 @@ def test_remote_overlap_is_detected_across_endpoint_roles_and_slash_spelling():
     assert pairs_conflict(first, third) is False
 
 
+def test_remote_dot_segments_cannot_hide_a_parallel_conflict():
+    assert (
+        paths_overlap(
+            "Cloud:shared/archive/../child",
+            "cloud:/shared/child/subfolder",
+        )
+        is True
+    )
+
+
 def test_local_overlap_is_fail_closed_across_case_variants():
     assert paths_overlap("/srv/Photos", "/srv/photos") is True
     assert paths_overlap("/srv/Photos", "/srv/PHOTOS/2026") is True

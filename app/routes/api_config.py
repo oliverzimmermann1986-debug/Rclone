@@ -234,7 +234,9 @@ def _versions_weakened(old: dict[str, Any], new: dict[str, Any]) -> bool:
     """
 
     def effective(backup: dict[str, Any], pair: dict[str, Any]) -> tuple[dict, list]:
-        lifecycle = pair.get("versions_lifecycle") or backup["versions_lifecycle"]
+        lifecycle = (
+            pair.get("versions_lifecycle") or backup.get("versions_lifecycle") or {}
+        )
         dirs = [str(pair.get(k) or backup.get(k) or "").strip() for k in _VERSION_DIRS]
         return lifecycle, dirs
 
@@ -246,10 +248,66 @@ def _versions_weakened(old: dict[str, Any], new: dict[str, Any]) -> bool:
         new_life, new_dirs = effective(new, pair)
         if (
             old_dirs != new_dirs
-            or (new_life["enabled"] and not old_life["enabled"])
-            or any(new_life[key] < old_life[key] for key in _VERSION_KEEPS)
+            or (bool(new_life.get("enabled")) and not bool(old_life.get("enabled")))
+            or any(
+                int(new_life.get(key) or 0) < int(old_life.get(key) or 0)
+                for key in _VERSION_KEEPS
+            )
         ):
             return True
+    return False
+
+
+def _pair_backup_policy_changed(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """Require step-up when deletion authority or backup coverage changes."""
+    old_pairs = {rclone_history_key(pair): pair for pair in old["pairs"]}
+    # A changed pair ID must not disguise an edit to the same data path.
+    old_endpoints: dict[tuple[str, str, str, str], dict[str, Any] | None] = {}
+
+    def endpoint_key(pair: dict[str, Any]) -> tuple[str, str, str, str]:
+        return (
+            str(pair.get("local") or ""),
+            str(pair.get("remote") or ""),
+            str(pair.get("direction") or ""),
+            str(pair.get("mode") or ""),
+        )
+
+    for pair in old["pairs"]:
+        key = endpoint_key(pair)
+        old_endpoints[key] = pair if key not in old_endpoints else None
+    old_global_limit = (old.get("tuning") or {}).get("max_delete")
+    new_global_limit = (new.get("tuning") or {}).get("max_delete")
+    filter_fields = (
+        "include",
+        "exclude",
+        "filter",
+        "include_file",
+        "exclude_file",
+        "filter_file",
+    )
+    for pair in new["pairs"]:
+        previous = old_pairs.get(rclone_history_key(pair))
+        if previous is None:
+            previous = old_endpoints.get(endpoint_key(pair))
+        if previous is not None and any(
+            previous.get(field) != pair.get(field) for field in filter_fields
+        ):
+            return True
+        if not protection.is_destructive(pair):
+            continue
+        if previous is None:
+            if pair.get("allow_delete", False):
+                return True
+            continue
+        if pair.get("allow_delete", False) and not previous.get("allow_delete", False):
+            return True
+        if pair.get("allow_delete", False) and previous.get("allow_delete", False):
+            if pair.get("enabled", True) and not previous.get("enabled", True):
+                return True
+            previous_limit = previous.get("max_delete", old_global_limit)
+            current_limit = pair.get("max_delete", new_global_limit)
+            if previous_limit != current_limit:
+                return True
     return False
 
 
@@ -427,6 +485,7 @@ def _sensitive_config_changed(
         old_norm is None
         or effective_guards(old_norm) != effective_guards(new_norm)
         or _versions_weakened(old_norm, new_norm)
+        or _pair_backup_policy_changed(old_norm, new_norm)
     ):
         return True
     if str(old_backup.get("filter_file") or "") != str(
@@ -516,6 +575,7 @@ class PairBulkAction(BaseModel):
     names: list[str] = Field(min_length=1, max_length=1000)
     action: str = Field(pattern="^(enable|disable)$")
     revision: str = Field(min_length=64, max_length=64)
+    current_password: str | None = None
 
 
 @router.put("")
@@ -634,7 +694,7 @@ def update_config(
 
 @router.post("/pairs/bulk")
 def pairs_bulk(
-    body: PairBulkAction, user: str = Depends(require_auth)
+    request: Request, body: PairBulkAction, user: str = Depends(require_auth)
 ) -> dict[str, Any]:
     """Aktiviert oder deaktiviert mehrere Pairs atomar anhand ihres Namens.
 
@@ -674,6 +734,17 @@ def pairs_bulk(
                 changed += 1
     if matched == 0:
         raise HTTPException(404, {"message": "Keine passenden Pairs gefunden"})
+
+    if enabled and changed and _sensitive_config_changed(old_data, new_data):
+        if not body.current_password:
+            raise HTTPException(
+                403,
+                {
+                    "message": "Aktuelles Passwort für diese Aktivierung nötig",
+                    "reauth_required": True,
+                },
+            )
+        require_reauthentication(request, user, body.current_password)
 
     try:
         normalized, warnings = validate_config(new_data)
@@ -883,6 +954,7 @@ def change_password(
 class FilterPayload(BaseModel):
     content: str = Field(max_length=_MAX_FILTER_BYTES)
     revision: str = Field(min_length=64, max_length=64)
+    current_password: str | None = Field(default=None, min_length=1, max_length=1024)
 
 
 @router.get("/filter-file")
@@ -914,7 +986,9 @@ def get_filter_file() -> dict[str, Any]:
 
 
 @router.put("/filter-file")
-def save_filter_file(body: FilterPayload) -> dict[str, Any]:
+def save_filter_file(
+    request: Request, body: FilterPayload, user: str = Depends(require_auth)
+) -> dict[str, Any]:
     path = _filter_path()
     encoded = body.content.encode("utf-8")
     if len(encoded) > _MAX_FILTER_BYTES:
@@ -938,6 +1012,17 @@ def save_filter_file(body: FilterPayload) -> dict[str, Any]:
                         "current_revision": current_revision,
                     },
                 )
+            if previous != encoded:
+                if not body.current_password:
+                    raise HTTPException(
+                        403,
+                        {
+                            "message": "Für diese sicherheitsrelevante Änderung ist das "
+                            "aktuelle Passwort nötig",
+                            "reauth_required": True,
+                        },
+                    )
+                require_reauthentication(request, user, body.current_password)
             if path.exists() and previous != encoded:
                 backup = path.with_suffix(path.suffix + ".bak")
                 backup_fd, backup_tmp_name = tempfile.mkstemp(

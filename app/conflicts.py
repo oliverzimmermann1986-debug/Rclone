@@ -12,6 +12,7 @@ from datetime import date
 from typing import Any, Callable
 
 from .rclone_args import rclone_subprocess_env, redact_command_text
+from .rclone_bounded import RcloneOutputTooLarge, bounded_rclone_capture
 
 # a.txt.conflict-path1-3 trägt die Herkunft (siehe rclone_sync._global_verb_args);
 # alte Kopien heißen a.txt.conflict3, mit --suffix-keep-extension a.conflict3.txt.
@@ -22,6 +23,7 @@ CHOICES = ("keep_side1", "keep_side2", "keep_both")
 MAX_GROUPS = 500
 MAX_LIVE_GROUPS = 100
 LIST_TIMEOUT = 120
+MAX_LIST_BYTES = 8 * 1024 * 1024
 # shortcut: Schritte laufen synchron im Request; große moveto ohne serverseitiges
 # Move können das Limit reißen, dann als Hintergrundjob umsetzen.
 STEP_TIMEOUT = 600
@@ -74,11 +76,24 @@ def _error(result: Any) -> str:
 
 def _lsjson(args: list[str], run: Runner) -> list[dict[str, Any]]:
     try:
-        result = _rclone(["lsjson", *args], run, LIST_TIMEOUT)
+        if run is subprocess.run:
+            result = bounded_rclone_capture(
+                ["rclone", "lsjson", *args],
+                max_bytes=MAX_LIST_BYTES,
+                timeout=LIST_TIMEOUT,
+            )
+        else:
+            # The injected runner is used by local fixtures. Keep its response
+            # bounded too, although only the production Popen path caps reads.
+            result = _rclone(["lsjson", *args], run, LIST_TIMEOUT)
+            if len(str(result.stdout or "").encode("utf-8")) > MAX_LIST_BYTES:
+                raise RcloneOutputTooLarge
     except subprocess.TimeoutExpired:
         raise RuntimeError("Zeitlimit beim Auflisten mit rclone erreicht") from None
     except OSError:
         raise RuntimeError("rclone konnte nicht gestartet werden") from None
+    except RcloneOutputTooLarge:
+        raise RuntimeError("rclone-Listing überschreitet das Datenlimit") from None
     if result.returncode == 3:  # rclone: Verzeichnis nicht gefunden
         return []
     if result.returncode:

@@ -32,6 +32,7 @@ _BACKUP_SCOPE_KINDS = (
     "restoretest",
     "recovery",
     "bitrotscrub",
+    "cloudtransfer",
 )
 _JOB_SCOPE_KINDS = {
     "backup": _BACKUP_SCOPE_KINDS,
@@ -40,6 +41,7 @@ _JOB_SCOPE_KINDS = {
     "restoretest": _BACKUP_SCOPE_KINDS,
     "recovery": _BACKUP_SCOPE_KINDS,
     "bitrotscrub": _BACKUP_SCOPE_KINDS,
+    "cloudtransfer": _BACKUP_SCOPE_KINDS,
     "pbs": ("pbs", "bootdrill"),
     "bootdrill": ("pbs", "bootdrill"),
 }
@@ -2050,12 +2052,17 @@ class Database:
             ).fetchall()
         return [self._row_to_dict(row) for row in rows], total
 
-    def job_statistics(self, *, since: Optional[float] = None) -> Dict[str, Any]:
+    def job_statistics(
+        self, *, since: Optional[float] = None, before: Optional[float] = None
+    ) -> Dict[str, Any]:
         clauses = ["1=1"]
         params: list[Any] = []
         if since is not None:
             clauses.append("started_at>=?")
             params.append(float(since))
+        if before is not None:
+            clauses.append("started_at<?")
+            params.append(float(before))
         where = " AND ".join(clauses)
         with self.conn() as connection:
             rows = connection.execute(
@@ -3673,6 +3680,22 @@ class Database:
                 ),
             )
 
+    def native_webauthn_registration_pending(
+        self, token_hash: str, verifier_hash: str
+    ) -> bool:
+        """Reject unknown tickets without holding the configuration lock."""
+        with self.conn() as connection:
+            row = connection.execute(
+                "SELECT verifier_hash, expires_at FROM native_webauthn_registrations "
+                "WHERE token_hash=?",
+                (token_hash,),
+            ).fetchone()
+        return bool(
+            row
+            and float(row["expires_at"]) >= time.time()
+            and secrets.compare_digest(str(row["verifier_hash"]), verifier_hash)
+        )
+
     def native_webauthn_registration_consume(
         self,
         token_hash: str,
@@ -3724,6 +3747,16 @@ class Database:
             return json.loads(row["value_json"])
         except (json.JSONDecodeError, TypeError):
             return default
+
+    def runtime_get_strict(self, key: str, default: Any = None) -> Any:
+        """Read a safety-critical runtime value without hiding malformed JSON."""
+        if not key or len(key) > 128:
+            raise ValueError("Ungültiger Runtime-Key")
+        with self.conn(readonly=True) as connection:
+            row = connection.execute(
+                "SELECT value_json FROM runtime_settings WHERE key=?", (key,)
+            ).fetchone()
+        return json.loads(row["value_json"]) if row else default
 
     def runtime_set(self, key: str, value: Any) -> None:
         if not key or len(key) > 128:
@@ -3844,12 +3877,30 @@ class Database:
                 ") ORDER BY id ASC",
                 (max_rows,),
             ).fetchall()
+            preceding_hash = ""
+            preceding_hashed = False
+            if rows:
+                first_id = int(rows[0]["id"])
+                preceding = connection.execute(
+                    "SELECT entry_hash FROM audit_events WHERE id < ? "
+                    "ORDER BY id DESC LIMIT 1",
+                    (first_id,),
+                ).fetchone()
+                preceding_hash = str(preceding["entry_hash"] or "") if preceding else ""
+                preceding_hashed = (
+                    connection.execute(
+                        "SELECT 1 FROM audit_events WHERE id < ? AND entry_hash <> '' "
+                        "LIMIT 1",
+                        (first_id,),
+                    ).fetchone()
+                    is not None
+                )
         checked = 0
         hashed = 0
         legacy_unhashed = 0
         broken_at_id: Optional[int] = None
-        last_hash = ""
-        prev_was_hashed = False
+        last_hash = preceding_hash
+        prev_was_hashed = preceding_hashed
 
         for row in rows:
             checked += 1
@@ -3857,9 +3908,12 @@ class Database:
             entry_hash = str(row["entry_hash"] or "")
             prev_hash = str(row["prev_hash"] or "")
             if not entry_hash:
+                # Legacy rows are possible only before the first hashed event.
+                # A missing hash inside an established chain is tampering.
+                if prev_was_hashed or prev_hash:
+                    broken_at_id = row_id
+                    break
                 legacy_unhashed += 1
-                prev_was_hashed = False
-                last_hash = ""
                 continue
             hashed += 1
             expected = self._compute_audit_hash(
@@ -3873,7 +3927,8 @@ class Database:
             if not secrets.compare_digest(entry_hash, expected):
                 broken_at_id = row_id
                 break
-            if prev_was_hashed and last_hash and prev_hash != last_hash:
+            expected_prev_hash = last_hash if prev_was_hashed else "GENESIS"
+            if prev_hash != expected_prev_hash:
                 broken_at_id = row_id
                 break
             last_hash = entry_hash

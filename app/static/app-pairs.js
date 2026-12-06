@@ -78,11 +78,16 @@ export const pairsMethods = {
       this.showToast('Konfiguration nicht geladen', 'err');
       return;
     }
-    const result = await this.api(
+    const send = (currentPassword) => this.api(
       'POST', '/api/config/pairs/bulk',
-      { names, action, revision },
+      { names, action, revision, ...(currentPassword ? { current_password: currentPassword } : {}) },
       { captureError: true, silent: true },
     );
+    let result = await send(null);
+    if (result?.__error && result.status === 403 && result.detail?.reauth_required) {
+      result = await this.withCurrentPassword(this.errorText(result), send);
+      if (!result) return;
+    }
     if (result?.__error) {
       const detail = typeof result.detail === 'string'
         ? result.detail
@@ -142,6 +147,10 @@ export const pairsMethods = {
     this.showToast(this.config.pbs?.enabled ? 'In PBS-Backup umgewandelt – unten prüfen und speichern' : 'PBS-Backup angelegt – Verbindung unter Einstellungen → Proxmox Backup fehlt noch', this.config.pbs?.enabled ? 'ok' : 'warn');
   },
   addPair(preset = this.newPairPreset || 'push-copy') {
+    this.pairSearch = '';
+    this.pairFilter = 'all';
+    this.pairCloudFilter = '';
+    this.activeTag = '';
     if (preset === 'pbs') {
       this.addPbsTarget();
       const idx = this.config.pbs.targets.length - 1;
@@ -178,9 +187,6 @@ export const pairsMethods = {
   addPairFromMenu(event) {
     const menu = event.currentTarget.closest('details');
     if (menu) menu.open = false;
-    this.pairSearch = '';
-    this.pairFilter = 'all';
-    this.activeTag = '';
     this.addPair('push-copy');
   },
 
@@ -272,6 +278,7 @@ export const pairsMethods = {
   },
 
   pairVisible(pair) {
+    if (this.pairCloudFilter && !this.pairUsesCloud(pair, this.pairCloudFilter)) return false;
     const needle = this.pairSearch.trim().toLowerCase();
     if (needle && !`${pair.name || ''} ${pair.remote || ''} ${pair.local || ''} ${pair.source || ''} ${pair.target || ''}`.toLowerCase().includes(needle)) return false;
     if (this.pairFilter === 'enabled' && !pair.enabled) return false;
@@ -280,6 +287,24 @@ export const pairsMethods = {
     if (this.pairFilter === 'issues' && this.pairIssues(pair).length === 0 && !this.pairRuntimeIssue(pair)) return false;
     if (this.activeTag && !(pair.tags || []).includes(this.activeTag)) return false;
     return true;
+  },
+
+  pairUsesCloud(pair, remote) {
+    const { source, target } = this.pairEndpoints(pair);
+    return [source, target].some((path) => String(path || '').trim().startsWith(remote));
+  },
+
+  cloudPathCount(remote) {
+    return (this.config.backup?.pairs || []).filter((pair) => this.pairUsesCloud(pair, remote)).length;
+  },
+
+  dataPathCountLabel(count) {
+    return count === 1 ? '1 Datenweg' : `${count} Datenwege`;
+  },
+
+  clearPairCloudFilter() {
+    this.pairCloudFilter = '';
+    this.$nextTick(() => document.getElementById('pair-search')?.focus());
   },
 
   pairIssues(pair) {
@@ -473,6 +498,24 @@ export const pairsMethods = {
     }
   },
 
+  async loadCloudConnections() {
+    const state = this.cloudConnections;
+    state.loading = true;
+    state.error = '';
+    const result = await this.api('GET', '/api/browse/rclone', undefined, {
+      silent: true, captureError: true, requestKey: 'cloud-connections',
+    });
+    if (this.isStale(result)) return;
+    state.loading = false;
+    if (!Array.isArray(result?.entries)) {
+      state.error = result?.__error ? this.errorText(result) : 'Cloud-Zugänge konnten nicht geladen werden.';
+      return;
+    }
+    state.items = result.entries;
+    state.truncated = result.truncated === true;
+    state.loaded = true;
+  },
+
   async testRclone() {
     this.testResults._global = { loading: true };
     const result = await this.api('POST', '/api/test/rclone', {});
@@ -652,6 +695,7 @@ export const pairsMethods = {
       }
       await this.closeRemoteSetup();
       this.showToast(`Google Drive „${result.name}“ eingerichtet (Service-Account: ${result.client_email})`, 'ok');
+      if (this.page === 'pairs' && this.workspaceViews?.pairs === 'clouds') this.loadCloudConnections();
       if (this.picker.show && this.picker.kind === 'remote') await this.loadPicker('');
       return;
     }
@@ -699,6 +743,7 @@ export const pairsMethods = {
       state.session = null;
       await this.closeRemoteSetup();
       this.showToast(result.reconnected ? `Anmeldung für ${result.name} erneuert.` : `Remote ${result.name} ist angelegt.`, 'ok');
+      if (this.page === 'pairs' && this.workspaceViews?.pairs === 'clouds') this.loadCloudConnections();
       if (this.picker.show && this.picker.kind === 'remote') await this.loadPicker('');
     } else {
       state.busy = false;
@@ -780,8 +825,10 @@ export const pairsMethods = {
       'Die Schlüssel werden nur jetzt angezeigt. Geht die Serverkonfiguration verloren, sind die verschlüsselten Daten ohne sie unwiederbringlich verloren. Trotzdem schließen?',
       { title: 'Schlüssel noch nicht gesichert', confirmLabel: 'Trotzdem schließen' },
     ))) return;
+    const created = Boolean(this.crypt.result);
     this.crypt = emptyCrypt();
     this.restoreDialogFocus();
+    if (created && this.page === 'pairs' && this.workspaceViews?.pairs === 'clouds') this.loadCloudConnections();
   },
 
   openPicker(mode, idx) {
@@ -789,7 +836,7 @@ export const pairsMethods = {
     this.picker = {
       show: true, mode, idx, kind, current: '', parent: null,
       paths: { local: '', remote: '' }, isRoot: true,
-      entries: [], loading: true, creating: false, newFolderName: '', search: '', error: '',
+      entries: [], loading: true, creating: false, newFolderName: '', search: '', serverQuery: '', truncated: false, error: '',
     };
     this.openDialog('pickerDialog');
     this.loadPicker('');
@@ -818,18 +865,28 @@ export const pairsMethods = {
     this.loadPicker(this.picker.paths[kind] || '');
   },
 
-  async loadPicker(path) {
+  searchPicker() {
+    return this.loadPicker(this.picker.current, this.picker.search.trim());
+  },
+
+  async loadPicker(path, query = '') {
     if (path === 'pbs:') { this.pickPath('pbs:'); return; }
     this.picker.loading = true;
     this.picker.error = '';
     this.picker.current = path;
+    this.picker.search = query;
+    this.picker.serverQuery = '';
+    this.picker.truncated = false;
     const endpoint = this.picker.kind === 'remote' ? '/api/browse/rclone' : '/api/browse/local';
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (query) params.set('q', query);
     // 'remote-local': lokaler Browser, Auswahl landet im Remote-Feld (lokal→lokal-Sync)
     const result = await this.api(
       'GET',
-      endpoint + (path ? `?path=${encodeURIComponent(path)}` : ''),
+      endpoint + (params.size ? `?${params}` : ''),
       undefined,
-      { requestKey: 'picker' },
+      { requestKey: 'picker', timeoutMs: 65000 },
     );
     if (this.isStale(result)) return;
     if (result) {
@@ -839,8 +896,10 @@ export const pairsMethods = {
       this.picker.paths[this.picker.kind] = this.picker.current;
       this.picker.isRoot = result.is_root === true;
       this.picker.error = result.error || '';
+      this.picker.serverQuery = result.search_query || '';
+      this.picker.truncated = result.truncated === true;
       const cloudRoot = this.picker.kind === 'remote' && !this.picker.current;
-      if (cloudRoot && this.config?.pbs?.enabled) {
+      if (cloudRoot && this.config?.pbs?.enabled && 'proxmox backup server'.includes(query.toLowerCase())) {
         this.picker.entries = [
           { name: 'Proxmox Backup Server', path: 'pbs:', pbs: true },
           ...this.picker.entries,
@@ -885,7 +944,9 @@ export const pairsMethods = {
   },
 
   pickerEntries() {
-    const needle = this.picker.search.trim().toLowerCase();
+    const search = this.picker.search.trim();
+    if (search === this.picker.serverQuery) return this.picker.entries;
+    const needle = search.toLowerCase();
     return needle ? this.picker.entries.filter((entry) => String(entry.name || '').toLowerCase().includes(needle)) : this.picker.entries;
   },
 
@@ -973,6 +1034,10 @@ export const pairsMethods = {
       this.pairWizard.source = path;
     } else if (mode?.startsWith('wizard-target-')) {
       this.pairWizard.target = path;
+    } else if (mode === 'cloud-source-remote') {
+      this.cloudTransfer.source = path;
+    } else if (mode === 'cloud-destination-remote') {
+      this.cloudTransfer.destination = path;
     } else if (idx === -1) {
       if (mode === 'remote' || mode === 'remote-local') this.quick.remote = path;
       else this.quick.local = path;
@@ -1150,6 +1215,7 @@ export const pairsMethods = {
     const idx = this.config.backup.pairs.length - 1;
     this.pairSearch = '';
     this.pairFilter = 'all';
+    this.pairCloudFilter = '';
     this.activeTag = '';
     this.pairOpen[idx] = true;
     this.pairWizard.open = false;

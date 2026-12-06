@@ -185,7 +185,7 @@ extension ProtectionIncident {
             }
             if pair.overdue == true { append(message: "\(pair.name): Sicherung ist überfällig.", severity: "warning", pairName: pair.name, jobID: pair.jobID) }
         }
-        for pair in storage?.pairs ?? [] where pair.restoreEvidence?.isCurrent != true {
+        for pair in storage?.pairs ?? [] where pair.enabled && pair.restoreEvidence?.isCurrent != true {
             let evidence = pair.restoreEvidence
             let reason = RestoreIncidentReason(evidence: evidence)
             if let scope = evidence?.sampleScope, scope.isPartial {

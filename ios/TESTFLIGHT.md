@@ -83,3 +83,10 @@ Diese Dokumentation bestätigt keine live konfigurierten Plattformrechte.
 - Die App speichert das Serverpasswort nicht.
 - `ITSAppUsesNonExemptEncryption` ist `false`, weil die App ausschließlich Apples integrierte Standard-TLS-Implementierung verwendet und keine eigene oder nicht freigestellte Kryptografie enthält.
 - Produktive Server sollten per HTTPS erreichbar sein. Die App deaktiviert App Transport Security nicht global.
+
+### Signatur für den Standort in der Dateien-App
+
+Der eingebettete File Provider benötigt vor dem nächsten signierten Build einen
+App-Store-Provisioning-Profileintrag `rclone-sync-files-app-store` in Codemagic.
+Das Profil gehört zur Bundle-ID `de.oliverzimmermann.rclonesync.files` und muss
+die bestehende App Group `group.de.oliverzimmermann.rclonesync` enthalten.

@@ -17,6 +17,11 @@ struct SystemView: View {
                 NavigationLink { CryptRemoteWizardView() } label: {
                     Label("Verschlüsseltes Remote (Crypt) anlegen", systemImage: "lock.icloud")
                 }
+                if !model.isDemoMode {
+                    NavigationLink { VaultFilesLocationView() } label: {
+                        Label("Dateien-App", systemImage: "folder")
+                    }
+                }
             }
             if let system = model.overview?.system {
                 Section("Server") {
@@ -66,6 +71,21 @@ struct SystemView: View {
                     NavigationLink { WebAuthnSecurityView() } label: {
                         Label("Passkeys & Sicherheitsschlüssel", systemImage: "person.badge.key")
                     }
+                    NavigationLink { DeviceSessionsView() } label: {
+                        Label("Aktive Gerätesitzungen", systemImage: "laptopcomputer.and.iphone")
+                    }
+                }
+                if let warnings = model.overview?.securityWarnings, !warnings.isEmpty {
+                    Section("Web-Sicherheit") {
+                        ForEach(warnings, id: \.self) { warning in
+                            Label {
+                                Text(warning).font(.subheadline)
+                            } icon: {
+                                Image(systemName: "exclamationmark.shield.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
                 }
                 diagnosticsSection
                 Section("Software") {
@@ -89,6 +109,7 @@ struct SystemView: View {
                 }
             }
         }
+        .sicherpfadGlassScreen()
         .navigationTitle("System")
         .sheet(isPresented: $showRemoteSetup) { RemoteSetupView() }
         .toolbar {
@@ -573,5 +594,167 @@ private struct UsageRow: View {
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct DeviceSessionsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var sessions: [DeviceSession] = []
+    @State private var idleTimeoutSeconds = 0
+    @State private var isLoading = false
+    @State private var busySessionID: String?
+    @State private var confirmRevokeOthers = false
+    @State private var message: SecurityMessage?
+
+    var body: some View {
+        List {
+            if idleTimeoutSeconds > 0 {
+                Section("Sitzungsschutz") {
+                    LabeledContent(
+                        "Inaktivitäts-Timeout",
+                        value: "\(idleTimeoutSeconds / 60) Min."
+                    )
+                }
+            }
+            Section("Angemeldete Geräte") {
+                if isLoading && sessions.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Sitzungen werden geladen …").foregroundStyle(.secondary)
+                    }
+                } else if sessions.isEmpty {
+                    Text("Keine aktiven Gerätesitzungen gemeldet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(sessions) { session in
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(session.device).font(.headline)
+                                Spacer()
+                                if session.current {
+                                    Text("Aktuelles Gerät")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 8)
+                                        .padding(.vertical, 3)
+                                        .background(.green.opacity(0.16), in: Capsule())
+                                        .foregroundStyle(.green)
+                                }
+                            }
+                            Text(
+                                "\(session.ip.isEmpty ? "Unbekannte IP" : session.ip) · Zuletzt aktiv \(AppFormat.date(session.lastSeen))"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            if !session.current {
+                                Button(role: .destructive) {
+                                    Task { await revoke(sid: session.sid) }
+                                } label: {
+                                    if busySessionID == session.sid {
+                                        ProgressView()
+                                    } else {
+                                        Label("Gerät abmelden", systemImage: "rectangle.portrait.and.arrow.right")
+                                    }
+                                }
+                                .font(.subheadline)
+                                .disabled(busySessionID != nil)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+            }
+            if sessions.count > 1 {
+                Section {
+                    Button(role: .destructive) {
+                        confirmRevokeOthers = true
+                    } label: {
+                        Label("Alle anderen Geräte abmelden", systemImage: "xmark.shield")
+                    }
+                    .disabled(busySessionID != nil)
+                } footer: {
+                    Text("Deine aktuelle Sitzung auf diesem Gerät bleibt angemeldet.")
+                }
+            }
+        }
+        .sicherpfadGlassScreen()
+        .navigationTitle("Gerätesitzungen")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Task { await loadSessions() } } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(isLoading)
+                .accessibilityLabel("Aktualisieren")
+            }
+        }
+        .task { await loadSessions() }
+        .refreshable { await loadSessions() }
+        .confirmationDialog(
+            "Andere Geräte abmelden",
+            isPresented: $confirmRevokeOthers,
+            titleVisibility: .visible
+        ) {
+            Button("Alle anderen abmelden", role: .destructive) {
+                Task { await revokeOthers() }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Alle übrigen angemeldeten Browser und Geräte werden sofort getrennt.")
+        }
+        .alert(item: $message) { item in
+            Alert(
+                title: Text(item.title),
+                message: Text(item.text),
+                dismissButton: .default(Text("OK"))
+            )
+        }
+    }
+
+    private func loadSessions() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            let response = try await model.activeDeviceSessions()
+            sessions = response.sessions
+            idleTimeoutSeconds = response.idleTimeoutSeconds
+        } catch {
+            message = SecurityMessage(
+                title: "Sitzungen nicht geladen",
+                text: error.localizedDescription
+            )
+        }
+    }
+
+    private func revoke(sid: String) async {
+        busySessionID = sid
+        defer { busySessionID = nil }
+        do {
+            _ = try await model.revokeDeviceSession(sid: sid)
+            await loadSessions()
+        } catch {
+            message = SecurityMessage(
+                title: "Abmelden fehlgeschlagen",
+                text: error.localizedDescription
+            )
+        }
+    }
+
+    private func revokeOthers() async {
+        busySessionID = "others"
+        defer { busySessionID = nil }
+        do {
+            let result = try await model.revokeOtherDeviceSessions()
+            await loadSessions()
+            message = SecurityMessage(
+                title: "Andere Geräte abgemeldet",
+                text: "\(result.revokedCount) Sitzung(en) wurden beendet."
+            )
+        } catch {
+            message = SecurityMessage(
+                title: "Abmelden fehlgeschlagen",
+                text: error.localizedDescription
+            )
+        }
     }
 }

@@ -41,6 +41,7 @@ struct ProtectionHomeView: View {
                     .disabled(!canRunJobs)
                 }
             }
+            .sicherpfadGlassListRow()
             Section("Von diesem iPhone") {
                 NavigationLink { DeviceVaultView() } label: {
                     Label { VStack(alignment: .leading, spacing: 4) {
@@ -50,6 +51,7 @@ struct ProtectionHomeView: View {
                     } } icon: { Image(systemName: "square.and.arrow.up") }
                 }
             }
+            .sicherpfadGlassListRow()
             Section("Schutz prüfen") {
                 if model.config?.backup.pairs.contains(where: { $0.direction == "push" }) == true {
                     NavigationLink { ProtectionSetupView() } label: {
@@ -60,7 +62,9 @@ struct ProtectionHomeView: View {
                     Label("Sicherungsbelege prüfen", systemImage: "checkmark.seal")
                 }
             }
+            .sicherpfadGlassListRow()
         }
+        .sicherpfadGlassScreen()
         .navigationTitle("Sichern")
         .confirmationDialog("Alle aktiven Jobs starten?", isPresented: $confirmRunAll, titleVisibility: .visible) {
             Button("Probelauf starten") { startAll(dryRun: true) }
@@ -151,6 +155,7 @@ struct ProtectionSetupView: View {
                 }
             }
         }
+        .sicherpfadGlassScreen()
         .navigationTitle("Schutzassistent")
         .navigationBarTitleDisplayMode(.inline)
         .task {
