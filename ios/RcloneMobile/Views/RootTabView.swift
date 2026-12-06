@@ -88,6 +88,7 @@ private struct AdministrationView: View {
                 Section("Verwalten") {
                     NavigationLink("Datenwege", value: "paths")
                     NavigationLink("Jobs & Zeitpläne", value: "jobs")
+                    NavigationLink("Clouds", value: "clouds")
                     NavigationLink("Cloud-Umzug", value: "cloud-transfer")
                     NavigationLink("Läufe & Protokolle", value: "runs")
                 }
@@ -114,6 +115,7 @@ private struct AdministrationView: View {
         switch value {
         case "paths": DataPathsScreen(showingSettings: $showingSettings)
         case "jobs": JobsScreen(showingSettings: $showingSettings)
+        case "clouds": CloudsScreen(showingSettings: $showingSettings)
         case "cloud-transfer": CloudTransferView()
         case "system": SystemView(showingSettings: $showingSettings)
         case "servers": ServerOverviewView()

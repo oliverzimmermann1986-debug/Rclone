@@ -48,6 +48,10 @@ struct RcloneMobileApp: App {
         SicherpfadGlassAppearance.configure()
     }
 
+    init() {
+        SicherpfadGlassAppearance.configure()
+    }
+
     var body: some Scene {
         WindowGroup {
             AppRootView(pushCoordinator: pushDelegate)
