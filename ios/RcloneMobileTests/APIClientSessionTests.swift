@@ -560,18 +560,16 @@ final class APIClientSessionTests: XCTestCase {
     }
 
     func testOverviewResponseDecodesSecurityWarningsWithBackwardCompatibleDefault() throws {
-        let withWarnings = Data("""
-        {
-          "app": {"version": "2.5.1", "timezone": "Europe/Berlin"},
-          "system": {"hostname": "srv", "platform": "Linux", "kernel": "6.8", "python": "3.12", "virtualization": "lxc", "addresses": [], "uptime_seconds": 10},
-          "services": {"web": {"enabled": "enabled", "active": "active"}, "scheduler": {"enabled": "enabled", "active": "active", "configured_enabled": true}},
-          "pairs": {"total": 0, "enabled": 0, "scheduled": 0, "manual": 0, "destructive": 0, "health": []},
-          "jobs": {"definitions": [], "total_definitions": 0, "scheduled_definitions": 0, "stats_24h": {"total": 0, "by_status": {}, "by_kind": {}}},
-          "alerts": [],
-          "security_warnings": ["web.hsts_seconds ist deaktiviert"],
-          "generated_at": 1730000000
-        }
-        """.utf8)
+        let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "native_read_contract_v1", withExtension: "json"))
+        let contract = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let endpoints = try XCTUnwrap(contract["endpoints"] as? [String: [String: Any]])
+        let overview = try XCTUnwrap(endpoints["diagnostics_overview"])
+        var body = try XCTUnwrap(overview["body"] as? [String: Any])
+        let withoutWarnings = try JSONSerialization.data(withJSONObject: body)
+        XCTAssertTrue(try JSONDecoder().decode(OverviewResponse.self, from: withoutWarnings).securityWarnings.isEmpty)
+
+        body["security_warnings"] = ["web.hsts_seconds ist deaktiviert"]
+        let withWarnings = try JSONSerialization.data(withJSONObject: body)
         let decoded = try JSONDecoder().decode(OverviewResponse.self, from: withWarnings)
         XCTAssertEqual(decoded.securityWarnings, ["web.hsts_seconds ist deaktiviert"])
     }
