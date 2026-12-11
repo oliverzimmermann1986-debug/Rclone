@@ -6,10 +6,11 @@ import heapq
 import os
 import subprocess
 import threading
+import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..auth import require_auth
@@ -37,6 +38,8 @@ router = APIRouter(
 )
 
 _MAX_ENTRIES = 1000
+_MAX_SEARCH_ENTRIES = 20_000
+_MAX_SEARCH_CHARS = 8 * 1024 * 1024
 _BLOCKED_NAMES = {".snapshot", ".zfs", "__pycache__", "$RECYCLE.BIN"}
 
 
@@ -110,8 +113,10 @@ def _rclone_remotes() -> list[str]:
     )
 
 
-def _rclone_directories(path: str) -> tuple[list[str], bool]:
-    """Liest höchstens 1.001 Zeilen und beendet rclone danach kontrolliert."""
+def _rclone_directories(
+    path: str, *, query: str = "", hidden: set[str] | None = None
+) -> tuple[list[str], bool]:
+    """Filtert Unterordner mit begrenzter Ausgabe und Scanarbeit."""
     _require_safe_rclone_config()
     env = rclone_subprocess_env()
     env["RCLONE_LOG_LEVEL"] = "NOTICE"
@@ -138,9 +143,14 @@ def _rclone_directories(path: str) -> tuple[list[str], bool]:
     lines: list[str] = []
     err_chunks: list[str] = []
     read_error: list[str] = []
+    scan_limited = False
 
     def reader() -> None:
+        nonlocal scan_limited
         assert proc.stdout is not None
+        read_chars = 0
+        scanned = 0
+        scan_limit = _MAX_SEARCH_ENTRIES if query else _MAX_ENTRIES
         try:
             while len(lines) <= _MAX_ENTRIES:
                 line = proc.stdout.readline(65537)
@@ -151,7 +161,22 @@ def _rclone_directories(path: str) -> tuple[list[str], bool]:
                         "rclone lieferte einen überlangen Verzeichnisnamen"
                     )
                     break
-                lines.append(line.rstrip("\r\n"))
+                scanned += 1
+                read_chars += len(line)
+                if scanned > scan_limit or read_chars > _MAX_SEARCH_CHARS:
+                    scan_limited = True
+                    break
+                name = line.rstrip("\r\n").rstrip("/")
+                if query:
+                    if query not in name.casefold() or (
+                        hidden is not None
+                        and _is_hidden_remote_path(
+                            path.rstrip("/") + "/" + name, hidden
+                        )
+                    ):
+                        continue
+                if name and not any(char in name for char in ("\x00", "\n", "\r")):
+                    lines.append(name)
         except (OSError, UnicodeError) as exc:
             read_error.append(str(exc))
 
@@ -171,7 +196,7 @@ def _rclone_directories(path: str) -> tuple[list[str], bool]:
     err_thread.start()
     thread.join(60)
     timed_out = thread.is_alive()
-    truncated = len(lines) > _MAX_ENTRIES
+    truncated = scan_limited or len(lines) > _MAX_ENTRIES
     if timed_out or truncated or read_error:
         proc.terminate()
     try:
@@ -189,12 +214,7 @@ def _rclone_directories(path: str) -> tuple[list[str], bool]:
         error = "".join(err_chunks).strip()[:300]
         raise HTTPException(502, f"lsf: {error or f'exit {proc.returncode}'}")
 
-    names: list[str] = []
-    for raw in lines[:_MAX_ENTRIES]:
-        name = raw.rstrip("/")
-        if not name or any(char in name for char in ("\x00", "\n", "\r")):
-            continue
-        names.append(name)
+    names = lines[:_MAX_ENTRIES]
     names.sort(key=str.casefold)
     return names, truncated
 
@@ -216,13 +236,19 @@ def _browse_roots() -> list[Path]:
 
 
 @router.get("/rclone")
-def browse_rclone(path: str = "") -> dict[str, Any]:
+def browse_rclone(
+    path: str = "", q: Annotated[str, Query(max_length=128)] = ""
+) -> dict[str, Any]:
     """Listet ausschließlich bereits konfigurierte rclone-Remotes."""
     try:
         _require_safe_rclone_config()
         remotes = _rclone_remotes()
         hidden = _hidden_remote_paths()
+        query = q.strip().casefold()
         if not path:
+            remotes = [
+                remote for remote in remotes if query in remote.rstrip(":").casefold()
+            ]
             return {
                 "path": "",
                 "parent": None,
@@ -232,6 +258,7 @@ def browse_rclone(path: str = "") -> dict[str, Any]:
                     for remote in remotes[:_MAX_ENTRIES]
                 ],
                 "truncated": len(remotes) > _MAX_ENTRIES,
+                "search_query": q.strip(),
             }
 
         if (
@@ -251,7 +278,11 @@ def browse_rclone(path: str = "") -> dict[str, Any]:
         if _is_hidden_remote_path(path, hidden):
             raise HTTPException(403, "Dieser Remote-Pfad ist im Browser ausgeblendet")
 
-        names, truncated = _rclone_directories(path)
+        names, truncated = (
+            _rclone_directories(path, query=query, hidden=hidden)
+            if query
+            else _rclone_directories(path)
+        )
         entries = [
             {"name": name, "path": path.rstrip("/") + "/" + name, "is_dir": True}
             for name in names
@@ -270,6 +301,7 @@ def browse_rclone(path: str = "") -> dict[str, Any]:
             "is_root": False,
             "entries": entries,
             "truncated": truncated,
+            "search_query": q.strip(),
         }
     except subprocess.TimeoutExpired as exc:
         raise HTTPException(504, "rclone Timeout") from exc
@@ -278,18 +310,28 @@ def browse_rclone(path: str = "") -> dict[str, Any]:
 
 
 @router.get("/local")
-def browse_local(path: str = "") -> dict[str, Any]:
+def browse_local(
+    path: str = "", q: Annotated[str, Query(max_length=128)] = ""
+) -> dict[str, Any]:
     """Listet lokale Verzeichnisse nur innerhalb expliziter Browser-Roots."""
     roots = _browse_roots()
     if not roots:
         raise HTTPException(503, "Keine vorhandenen lokalen Browser-Roots konfiguriert")
+    query = q.strip().casefold()
 
     if not path or path == "/":
         entries = [
             {"name": str(root), "path": str(root), "is_dir": True, "is_root": True}
             for root in sorted(roots, key=lambda item: str(item).casefold())
+            if query in str(root).casefold()
         ]
-        return {"path": "/", "parent": None, "is_root": True, "entries": entries}
+        return {
+            "path": "/",
+            "parent": None,
+            "is_root": True,
+            "entries": entries,
+            "search_query": q.strip(),
+        }
 
     if len(path) > 4096 or any(c in path for c in ("\x00", "\n", "\r")):
         raise HTTPException(400, "Pfad enthält ungültige Zeichen")
@@ -298,11 +340,23 @@ def browse_local(path: str = "") -> dict[str, Any]:
         return {"path": str(target), "entries": [], "error": "Verzeichnis fehlt"}
 
     entries: list[dict[str, Any]] = []
+    scan_limited = False
+    deadline = time.monotonic() + 15
     try:
 
         def eligible_children():
-            for child in target.iterdir():
-                if child.name.startswith(".") or child.name in _BLOCKED_NAMES:
+            nonlocal scan_limited
+            for index, child in enumerate(target.iterdir()):
+                if query and (
+                    index >= _MAX_SEARCH_ENTRIES or time.monotonic() >= deadline
+                ):
+                    scan_limited = True
+                    break
+                if (
+                    child.name.startswith(".")
+                    or child.name in _BLOCKED_NAMES
+                    or query not in child.name.casefold()
+                ):
                     continue
                 try:
                     resolved = child.resolve()
@@ -317,7 +371,7 @@ def browse_local(path: str = "") -> dict[str, Any]:
         selected = heapq.nsmallest(
             _MAX_ENTRIES + 1, eligible_children(), key=lambda item: item[0].casefold()
         )
-        truncated = len(selected) > _MAX_ENTRIES
+        truncated = scan_limited or len(selected) > _MAX_ENTRIES
         for name, resolved in selected[:_MAX_ENTRIES]:
             entries.append({"name": name, "path": str(resolved), "is_dir": True})
     except PermissionError as exc:
@@ -339,6 +393,7 @@ def browse_local(path: str = "") -> dict[str, Any]:
         "entries": entries,
         "is_root": False,
         "truncated": truncated,
+        "search_query": q.strip(),
     }
 
 

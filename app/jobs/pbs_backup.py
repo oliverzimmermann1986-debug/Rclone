@@ -23,6 +23,7 @@ from ..config_store import get_config
 from ..pbs_identity import canonical_pbs_backup_id
 from .rclone_sync import (
     _SnapshotConfig,
+    _local_endpoint_parent_guard,
     _run_rclone_command,
     _safe_name,
     command_to_string,
@@ -221,6 +222,9 @@ def _check_target_sources(
         min_files = 1
 
     for source in paths:
+        trusted, explanation = _local_endpoint_parent_guard(source)
+        if not trusted:
+            return False, explanation
         if not source.exists() or not source.is_dir():
             return False, f"Pfad nicht vorhanden oder kein Verzeichnis: {source}"
         if require_mountpoint:

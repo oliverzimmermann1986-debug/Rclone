@@ -78,11 +78,16 @@ export const pairsMethods = {
       this.showToast('Konfiguration nicht geladen', 'err');
       return;
     }
-    const result = await this.api(
+    const send = (currentPassword) => this.api(
       'POST', '/api/config/pairs/bulk',
-      { names, action, revision },
+      { names, action, revision, ...(currentPassword ? { current_password: currentPassword } : {}) },
       { captureError: true, silent: true },
     );
+    let result = await send(null);
+    if (result?.__error && result.status === 403 && result.detail?.reauth_required) {
+      result = await this.withCurrentPassword(this.errorText(result), send);
+      if (!result) return;
+    }
     if (result?.__error) {
       const detail = typeof result.detail === 'string'
         ? result.detail
@@ -831,7 +836,7 @@ export const pairsMethods = {
     this.picker = {
       show: true, mode, idx, kind, current: '', parent: null,
       paths: { local: '', remote: '' }, isRoot: true,
-      entries: [], loading: true, creating: false, newFolderName: '', search: '', error: '',
+      entries: [], loading: true, creating: false, newFolderName: '', search: '', serverQuery: '', truncated: false, error: '',
     };
     this.openDialog('pickerDialog');
     this.loadPicker('');
@@ -860,18 +865,28 @@ export const pairsMethods = {
     this.loadPicker(this.picker.paths[kind] || '');
   },
 
-  async loadPicker(path) {
+  searchPicker() {
+    return this.loadPicker(this.picker.current, this.picker.search.trim());
+  },
+
+  async loadPicker(path, query = '') {
     if (path === 'pbs:') { this.pickPath('pbs:'); return; }
     this.picker.loading = true;
     this.picker.error = '';
     this.picker.current = path;
+    this.picker.search = query;
+    this.picker.serverQuery = '';
+    this.picker.truncated = false;
     const endpoint = this.picker.kind === 'remote' ? '/api/browse/rclone' : '/api/browse/local';
+    const params = new URLSearchParams();
+    if (path) params.set('path', path);
+    if (query) params.set('q', query);
     // 'remote-local': lokaler Browser, Auswahl landet im Remote-Feld (lokal→lokal-Sync)
     const result = await this.api(
       'GET',
-      endpoint + (path ? `?path=${encodeURIComponent(path)}` : ''),
+      endpoint + (params.size ? `?${params}` : ''),
       undefined,
-      { requestKey: 'picker' },
+      { requestKey: 'picker', timeoutMs: 65000 },
     );
     if (this.isStale(result)) return;
     if (result) {
@@ -881,8 +896,10 @@ export const pairsMethods = {
       this.picker.paths[this.picker.kind] = this.picker.current;
       this.picker.isRoot = result.is_root === true;
       this.picker.error = result.error || '';
+      this.picker.serverQuery = result.search_query || '';
+      this.picker.truncated = result.truncated === true;
       const cloudRoot = this.picker.kind === 'remote' && !this.picker.current;
-      if (cloudRoot && this.config?.pbs?.enabled) {
+      if (cloudRoot && this.config?.pbs?.enabled && 'proxmox backup server'.includes(query.toLowerCase())) {
         this.picker.entries = [
           { name: 'Proxmox Backup Server', path: 'pbs:', pbs: true },
           ...this.picker.entries,
@@ -927,7 +944,9 @@ export const pairsMethods = {
   },
 
   pickerEntries() {
-    const needle = this.picker.search.trim().toLowerCase();
+    const search = this.picker.search.trim();
+    if (search === this.picker.serverQuery) return this.picker.entries;
+    const needle = search.toLowerCase();
     return needle ? this.picker.entries.filter((entry) => String(entry.name || '').toLowerCase().includes(needle)) : this.picker.entries;
   },
 
@@ -1015,6 +1034,10 @@ export const pairsMethods = {
       this.pairWizard.source = path;
     } else if (mode?.startsWith('wizard-target-')) {
       this.pairWizard.target = path;
+    } else if (mode === 'cloud-source-remote') {
+      this.cloudTransfer.source = path;
+    } else if (mode === 'cloud-destination-remote') {
+      this.cloudTransfer.destination = path;
     } else if (idx === -1) {
       if (mode === 'remote' || mode === 'remote-local') this.quick.remote = path;
       else this.quick.local = path;

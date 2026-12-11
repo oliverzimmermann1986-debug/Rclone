@@ -33,7 +33,25 @@ final class LocalOAuthLoopbackServer: @unchecked Sendable {
         stop()
     }
 
-    func start(port: UInt16 = 53682, onCallback: @escaping @MainActor (String) -> Void) -> Bool {
+    static func acceptsCallback(
+        target: String, port: UInt16, expectedPath: String, expectedState: String
+    ) -> Bool {
+        guard target.hasPrefix("/"),
+              let callback = URLComponents(string: "http://127.0.0.1:\(port)\(target)"),
+              callback.path == expectedPath else { return false }
+        let query = callback.queryItems ?? []
+        let states = query.filter { $0.name == "state" }
+        return states.count == 1 && states[0].value == expectedState && (
+            query.contains(where: { $0.name == "code" && !($0.value ?? "").isEmpty }) ||
+            query.contains(where: { $0.name == "error" })
+        )
+    }
+
+    func start(
+        port: UInt16 = 53682, expectedPath: String, expectedState: String,
+        onCallback: @escaping @MainActor (String) -> Void
+    ) -> Bool {
+        guard !expectedState.isEmpty, expectedPath.hasPrefix("/") else { return false }
         stop()
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
@@ -65,7 +83,10 @@ final class LocalOAuthLoopbackServer: @unchecked Sendable {
         lock.unlock()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            self?.acceptLoop(fd: fd, port: port, onCallback: onCallback)
+            self?.acceptLoop(
+                fd: fd, port: port, expectedPath: expectedPath,
+                expectedState: expectedState, onCallback: onCallback
+            )
         }
         return true
     }
@@ -82,7 +103,10 @@ final class LocalOAuthLoopbackServer: @unchecked Sendable {
         }
     }
 
-    private func acceptLoop(fd: Int32, port: UInt16, onCallback: @escaping @MainActor (String) -> Void) {
+    private func acceptLoop(
+        fd: Int32, port: UInt16, expectedPath: String, expectedState: String,
+        onCallback: @escaping @MainActor (String) -> Void
+    ) {
         while true {
             lock.lock()
             let isStopped = stopped || listenFD != fd
@@ -109,8 +133,12 @@ final class LocalOAuthLoopbackServer: @unchecked Sendable {
                 continue
             }
             let target = String(parts[1])
-            if target.contains("code=") || target.contains("error=") {
-                let hasError = URLComponents(string: "http://127.0.0.1\(target)")?.queryItems?.contains(where: { $0.name == "error" }) == true
+            if parts.first == "GET", Self.acceptsCallback(
+                target: target, port: port,
+                expectedPath: expectedPath, expectedState: expectedState
+            ) {
+                let hasError = URLComponents(string: "http://127.0.0.1:\(port)\(target)")?
+                    .queryItems?.contains(where: { $0.name == "error" }) == true
                 let heading = hasError ? "Anmeldung nicht abgeschlossen" : "Anmeldung wird geprüft"
                 let html = """
                 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sicherpfad</title></head><body style="font-family:-apple-system,sans-serif;text-align:center;padding:48px 24px;background:#f5f5f7;color:#1d1d1f;"><div style="max-width:360px;margin:0 auto;background:#fff;padding:28px;border-radius:16px;"><h2>\(heading)</h2><p>Kehre zur Sicherpfad-App zurück. Der Zugang wird erst nach deiner Bestätigung gespeichert.</p></div></body></html>
@@ -488,8 +516,20 @@ struct RemoteSetupView: View {
             }
             return
         }
+        let authComponents = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let states = (authComponents?.queryItems ?? []).filter { $0.name == "state" }
+        guard states.count == 1, let expectedState = states[0].value,
+              !expectedState.isEmpty else {
+            errorMessage = "Die Anmeldung liefert keinen prüfbaren Sicherheitsstatus. Verwende die manuelle Antwort oder beginne die Einrichtung erneut."
+            return
+        }
+        let redirectURI = authComponents?.queryItems?.first(where: { $0.name == "redirect_uri" })?.value
+        let redirectPath = redirectURI.flatMap { URLComponents(string: $0)?.path }
+        let expectedPath = redirectPath.flatMap { $0.isEmpty ? nil : $0 } ?? "/"
         let port = Self.extractLoopbackPort(from: url.absoluteString) ?? 53682
-        let started = loopbackServer.start(port: port) { callbackURL in
+        let started = loopbackServer.start(
+            port: port, expectedPath: expectedPath, expectedState: expectedState
+        ) { callbackURL in
             guard self.session?.id == session.id, self.session?.step == session.step else { return }
             self.safariAuthItem = nil
             if URLComponents(string: callbackURL)?.queryItems?.contains(where: { $0.name == "error" }) == true {

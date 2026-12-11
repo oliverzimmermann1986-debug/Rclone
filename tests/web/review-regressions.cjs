@@ -339,6 +339,49 @@ test('editing the query while recovery search is pending invalidates its reply',
   assert.deepEqual(plain(m.recovery.searchResults), []);
 });
 
+test('continuing recovery search counts a resumed point only once', async () => {
+  const { model: m } = harness();
+  m.recovery.pair = 'A';
+  m.recovery.searchQuery = 'bericht';
+  const urls = [];
+  m.api = async (_method, url) => {
+    urls.push(url);
+    const first = urls.length === 1;
+    return {
+      results: [{ point_id: 'p', path: first ? 'Bericht1.txt' : 'Bericht2.txt' }],
+      coverage: {
+        complete_points: first ? 0 : 1, partial_points: first ? 1 : 0,
+        unavailable_points: 0, total_points: 1, next_offset: null,
+        issues: first ? ['result_limit'] : [],
+        next_cursor: first ? { point_id: 'p', after: 'a'.repeat(64) } : null,
+      },
+    };
+  };
+  await m.searchRecoveryFiles();
+  await m.continueRecoverySearch();
+  assert.match(urls[1], /cursor_point=p&after=a{64}$/);
+  assert.deepEqual(plain(m.recovery.searchResults.map((item) => item.path)), ['Bericht1.txt', 'Bericht2.txt']);
+  assert.equal(m.recovery.searchCoverage.complete_points, 1);
+  assert.equal(m.recovery.searchCoverage.partial_points, 0);
+});
+
+test('folder chooser sends a name search and keeps the truncation notice', async () => {
+  const { model: m } = harness();
+  m.picker = { ...m.picker, current: 'cloud:/Archiv', search: 'Größe', kind: 'remote' };
+  m.api = async (_method, url) => {
+    const params = new URL(url, 'https://localhost').searchParams;
+    assert.equal(params.get('path'), 'cloud:/Archiv');
+    assert.equal(params.get('q'), 'Größe');
+    return {
+      path: 'cloud:/Archiv', search_query: 'Größe', truncated: true,
+      entries: [{ path: 'cloud:/Archiv/Groesse', name: 'Groesse' }],
+    };
+  };
+  await m.searchPicker();
+  assert.equal(m.picker.truncated, true);
+  assert.equal(m.pickerEntries().length, 1);
+});
+
 test('PBS draft paths are included in validation and diff payloads', () => {
   const { model: m } = harness();
   m.config.pbs.targets = [{ paths: ['/old'], pathsText: '/new\n/next\n' }];
@@ -370,11 +413,33 @@ test('validation responses never certify a newer draft', async () => {
   assert.equal(calls.toasts.length, 0);
 });
 
-test('missing bytes produce no coverage ratio while measured zero remains valid', () => {
+test('copy sizes distinguish unavailable data, measured zero and a larger destination', () => {
   const { model: m } = harness();
   assert.equal(m.copyDelta({ source_size: { bytes: null }, target_size: { bytes: 10 } }), null);
   assert.equal(m.copyDelta({ source_size: { bytes: 10 }, target_size: { bytes: null } }), null);
-  assert.equal(m.copyDelta({ source_size: { bytes: 10 }, target_size: { bytes: 0 } }).coverage, 0);
+  assert.equal(m.copyDelta({ source_size: { bytes: 10 }, target_size: { bytes: 0 } }).difference, -10);
+  assert.equal(m.copyDelta({ source_size: { bytes: 100 }, target_size: { bytes: 130 } }).difference, 30);
+  assert.match(m.copySizeComparison({ source_size: { bytes: 100 }, target_size: { bytes: 130 } }), /Quelle.*100.*Ziel.*130.*Differenz \+30/);
+});
+
+test('database integrity reports a failed check separately from an unavailable check', () => {
+  const { model: m } = harness();
+  assert.equal(m.databaseIntegrityLabel(), 'Nicht geprüft');
+  m.maintenance.database = { integrity: { ok: false } };
+  assert.equal(m.databaseIntegrityLabel(), 'Integritätsprüfung fehlgeschlagen');
+  m.maintenance.database.integrity.ok = true;
+  assert.equal(m.databaseIntegrityLabel(), 'Konsistent');
+});
+
+test('a blocked lockdown release keeps the mount remediation visible', async () => {
+  const { model: m, calls } = harness();
+  m.requestCurrentPassword = async () => 'fixture';
+  m.loadLockdown = async () => {};
+  m.loadSchedulerState = async () => {};
+  m.api = async () => ({ released: false, manual_steps: [], blocked_mounts: [{ mountpoint: '/mnt/backup', reason: 'Nicht eingehängt' }] });
+  await m.releaseLockdown();
+  assert.equal(m.lockdownMounts[0].reason, 'Nicht eingehängt');
+  assert.equal(calls.toasts[0][1], 'warn');
 });
 
 test('recovery and scrub jobs are busy and cancellable in the proper scope', () => {
@@ -542,14 +607,18 @@ test('HTTP-successful log-prune errors are displayed as errors', async () => {
   assert.deepEqual(calls.toasts, [['DUMMY_ACTIVE_LOGS_UNKNOWN', 'err']]);
 });
 
-test('productive preflight requires the original revision and never routes quicksync as configured backup', async () => {
+test('productive preflight requires an eligible dry run and submits its job ID and revision', async () => {
   const { model: m, calls } = harness();
-  m.preflight = { kind: 'quicksync', data: { pairs: [{ name: 'quick' }], config_revision: 'old' }, excluded: {} };
+  m.preflight = { kind: 'quicksync', jobId: 7, data: { pairs: [{ name: 'quick' }], config_revision: 'old', start_blocked_reason: null }, excluded: {} };
   await m.startPreflightRun();
   assert.equal(calls.requests.length, 0);
-  m.preflight = { kind: 'backup', data: { pairs: [{ name: 'A' }], config_revision: 'original' }, excluded: {}, show: true };
+  m.preflight = { kind: 'backup', jobId: 8, data: { pairs: [{ name: 'A' }], config_revision: 'original', start_blocked_reason: 'Unvollständig' }, excluded: {}, show: true };
+  await m.startPreflightRun();
+  assert.equal(calls.requests.length, 0);
+  m.preflight.data.start_blocked_reason = null;
   m.api = async (...args) => { calls.requests.push(args); return { ok: true }; };
   await m.startPreflightRun();
+  assert.equal(calls.requests[0][1], '/api/jobs/8/preflight/run');
   assert.equal(calls.requests[0][2].expected_revision, 'original');
 });
 
@@ -802,7 +871,8 @@ test('G-04..G-07: WCAG contrast tokens, security.html palette, webauthn theme sy
   assert.match(workspaceCss, /@media\s*\(max-width:\s*960px\)/);
 
   const securityHtml = fs.readFileSync(path.join(root, 'app/static/security.html'), 'utf8');
-  const secDarkVars = Object.fromEntries([...securityHtml.match(/html\[data-theme="dark"\]\s*\{([\s\S]*?)\n    \}/)[1].matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
+  const securityCss = fs.readFileSync(path.join(root, 'app/static/security.css'), 'utf8');
+  const secDarkVars = Object.fromEntries([...securityCss.match(/html\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)[1].matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
   assert(contrast(secDarkVars.primary, secDarkVars['on-primary']) >= 4.5, 'security.html dark primary button contrast >= 4.5:1');
 
   for (const htmlFile of ['index.html', 'login.html', 'security.html']) {
@@ -977,7 +1047,7 @@ test('U-05 & U-06: lockdown WebAuthn passkey step-up and dry-run preflight matri
     if (url === '/api/webauthn/reauth/verify') return { ok: true, reauth_token: 'webauthn-stepup-token' };
     if (url === '/api/lockdown') return { active: true };
     if (url.startsWith('/api/jobs/backup/run?dry_run=true')) return { ok: true, job_id: 77 };
-    if (url === '/api/jobs/77/preflight') return { config_revision: 'rev1', pairs: [{ name: 'Fotos', direction: 'push', mode: 'copy', matrix: { copies: [{ path: 'a.jpg', size_bytes: 10 }] } }] };
+    if (url === '/api/jobs/77/preflight') return { config_revision: 'rev1', start_blocked_reason: null, pairs: [{ name: 'Fotos', direction: 'push', mode: 'copy', matrix: { copies: [{ path: 'a.jpg', size_bytes: 10 }] } }] };
     return { ok: true };
   };
 
@@ -1001,4 +1071,34 @@ test('U-05 & U-06: lockdown WebAuthn passkey step-up and dry-run preflight matri
   assert.equal(m.preflight.show, true);
   assert.equal(m.preflight.jobId, 77);
   assert.equal(m.preflight.data.pairs[0].rows.length, 1);
+});
+
+
+test('a cloud transfer takes two remote folders and opens the verified run details', async () => {
+  const { model: m, calls } = harness();
+  m.openDialog = () => {};
+  m.restoreDialogFocus = () => {};
+  m.refreshStatus = async () => {};
+  m.showJob = (job) => { calls.job = plain(job); };
+  m.api = async (...request) => {
+    calls.requests.push(plain(request));
+    return { ok: true, job_id: 42 };
+  };
+  m.openCloudTransfer();
+  m.picker = { show: true, mode: 'cloud-source-remote', idx: -3 };
+  m.pickPath('drive:/Dokumente');
+  m.picker = { show: true, mode: 'cloud-destination-remote', idx: -3 };
+  m.pickPath('drive:/Kopie');
+  await m.runCloudTransfer();
+  assert.equal(calls.requests.length, 0);
+
+  m.picker = { show: true, mode: 'cloud-destination-remote', idx: -3 };
+  m.pickPath('onedrive:/Kopie');
+  await m.runCloudTransfer();
+  assert.deepEqual(calls.requests[0], ['POST', '/api/cloud-transfer', {
+    source: 'drive:/Dokumente', destination: 'onedrive:/Kopie',
+  }]);
+  assert.deepEqual(calls.job, { id: 42, kind: 'cloudtransfer', status: 'running' });
+  assert.equal(m.cloudTransfer.show, false);
+  assert.equal(m.pending.cloudTransfer, false);
 });

@@ -148,9 +148,15 @@ final class VaultQueueTests: XCTestCase {
         ])))
         let client = APIClient(baseURL: URL(string: "https://backup.example")!,
             session: URLSession(configuration: configuration), cookieStorage: cookies)
-        let transfer = VaultTransferModel(queueStore: VaultQueueStore(root: store.root))
-        await transfer.resumeQueue(scope: scope(), using: client) { true }
+        let transfer = VaultTransferModel(queueStore: VaultQueueStore(root: store.root), showsLiveActivity: false)
+        var verifiedEntry: UUID?
+        await transfer.resumeQueue(scope: scope(), using: client, onVerified: { confirmed in
+            XCTAssertEqual(confirmed.state, "ready")
+            XCTAssertEqual(try store.entries(for: self.scope()).map(\.id), [entry.id])
+            verifiedEntry = confirmed.id
+        }, refreshAfterTransfer: false) { true }
         XCTAssertNil(transfer.errorMessage)
+        XCTAssertEqual(verifiedEntry, entry.id)
         XCTAssertTrue(try store.entries(for: scope()).isEmpty)
         let requests = VaultResumeURLProtocol.recordedRequests()
         XCTAssertFalse(requests.contains { $0.httpMethod == "POST" && $0.url?.path == "/api/vault/uploads" })

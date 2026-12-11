@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import shutil
@@ -29,6 +30,7 @@ from ..rclone_args import (
     assert_safe_rclone_config,
     rclone_subprocess_env,
 )
+from ..rclone_bounded import bounded_rclone_capture
 from ..restore_evidence import evaluate_restore_evidence, restore_history_key
 from ..security import require_csrf
 
@@ -214,7 +216,7 @@ def _rclone_size(
         return {"path": remote, "error": str(exc)}
     cache_dir = os.getenv("RCLONE_CACHE_DIR", "/opt/rclone-sync/data/.rclone-cache")
     try:
-        result = subprocess.run(
+        result = bounded_rclone_capture(
             [
                 "rclone",
                 "size",
@@ -225,11 +227,8 @@ def _rclone_size(
                 "--",
                 remote,
             ],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            stdin=subprocess.DEVNULL,
-            env=rclone_subprocess_env(),
+            max_bytes=64 * 1024,
+            timeout=max(1, math.ceil(timeout)),
         )
         data: dict[str, Any] | None = None
         try:
@@ -831,6 +830,7 @@ def overview(
         source, target = _resolve_endpoints(pair)
         info: dict[str, Any] = {
             "name": name,
+            "enabled": bool(pair.get("enabled", True)),
             "local": local,
             "remote": pair.get("remote"),
             "direction": pair.get("direction", ""),

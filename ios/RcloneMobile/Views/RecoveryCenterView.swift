@@ -30,6 +30,7 @@ struct RecoveryCenterView: View {
                     Label("Nach Serververlust zurückholen", systemImage: "lifepreserver")
                 }
             }
+            .sicherpfadGlassListRow()
             if let recoveryPass {
                 protectionHeader(recoveryPass)
                 if recoveryPass.quarantine.active > 0 {
@@ -44,16 +45,19 @@ struct RecoveryCenterView: View {
                         }
                     }
                 }
+                .sicherpfadGlassListRow()
                 calendarSection
                 policySection
                 emergencySection(recoveryPass)
                 exportSection
             } else if isLoading {
                 LoadingSection(label: "Recovery-Nachweise werden geladen …")
+                    .sicherpfadGlassListRow()
             } else if let errorMessage {
                 LoadFailureView(title: "Recovery Center nicht geladen", message: errorMessage) {
                     Task { await load() }
                 }
+                .sicherpfadGlassListRow()
             }
         }
         .sicherpfadGlassScreen()

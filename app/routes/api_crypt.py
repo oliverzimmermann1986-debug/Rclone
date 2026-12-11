@@ -155,7 +155,8 @@ def verify(name: str) -> dict:
             ["rclone", "lsd", f"{name}:"],
             env=rclone_subprocess_env(),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             timeout=60,
         ).returncode
     except (OSError, subprocess.TimeoutExpired):
@@ -188,7 +189,8 @@ def verify(name: str) -> dict:
             ["rclone", "cat", "--head", "1", "--", f"{name}:{sample['Path']}"],
             env=rclone_subprocess_env(),
             stdin=subprocess.DEVNULL,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             timeout=60,
         )
     except (

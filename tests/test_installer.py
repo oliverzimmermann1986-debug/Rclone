@@ -147,7 +147,7 @@ def test_installer_starts_web_service_exactly_once_before_healthcheck():
 def test_ci_covers_supported_python_dependencies_ui_and_systemd_units():
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 
-    assert 'python-version: ["3.10", "3.11", "3.12", "3.13"]' in workflow
+    assert 'python-version: ["3.11", "3.12", "3.13"]' in workflow
     assert re.search(r"actions/checkout@[a-f0-9]{40}\b", workflow)
     assert re.search(r"actions/setup-python@[a-f0-9]{40}\b", workflow)
     assert "-r requirements-dev.txt" in workflow

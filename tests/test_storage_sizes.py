@@ -167,8 +167,8 @@ def test_size_failure_is_not_hidden_by_shared_client_notice(monkeypatch):
         "which is being retired. " + "Setup instructions. " * 30
     )
     monkeypatch.setattr(
-        api_storage.subprocess,
-        "run",
+        api_storage,
+        "bounded_rclone_capture",
         lambda *_args, **_kwargs: SimpleNamespace(
             returncode=3,
             stdout="",
@@ -212,7 +212,7 @@ def test_rclone_size_preserves_parseable_values_after_traversal_error(monkeypatc
             ),
         )
 
-    monkeypatch.setattr(api_storage.subprocess, "run", run)
+    monkeypatch.setattr(api_storage, "bounded_rclone_capture", run)
 
     result = api_storage._rclone_size("/mnt/example/documents")
 

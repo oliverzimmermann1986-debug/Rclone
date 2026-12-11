@@ -5,10 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shlex
 import subprocess
 import time
-from typing import Any, Callable
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Callable, Iterator
 
 from .config_store import get_config
 from .db import Database, get_db
@@ -22,13 +25,36 @@ _MAX_REPORT_BYTES = 4096
 _PAUSE_SECONDS = 31 * 24 * 3600
 _DENIED = "keine Berechtigung (CAP_SYS_ADMIN fehlt)"
 _DENIED_MARKERS = ("superuser", "only root", "permission denied", "not permitted")
+_MOUNTINFO = Path("/proc/self/mountinfo")
+_MOUNT_ESCAPE = re.compile(r"\\(040|011|012|134)")
+
+
+class LockdownTransitionBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def _transition(database: Database) -> Iterator[None]:
+    from .jobs.locks import try_file_lock
+
+    lock = try_file_lock("lockdown", directory=database.path.parent / "locks")
+    if lock is None:
+        raise LockdownTransitionBusy(
+            "Ein Lockdown-Schritt läuft bereits. Bitte erneut prüfen."
+        )
+    with lock:
+        yield
 
 
 def lockdown_state(db: Database | None = None) -> dict[str, Any]:
-    raw = getattr(db or get_db(), "runtime_get", lambda _k, _d=None: {})(_KEY, {})
-    if isinstance(raw, dict) and raw.get("active") is True:
-        return raw
-    return {"active": False}
+    database = db or get_db()
+    read = getattr(database, "runtime_get_strict", None)
+    raw = read(_KEY, None) if callable(read) else database.runtime_get(_KEY, None)
+    if raw is None:
+        return {"active": False}
+    if not isinstance(raw, dict) or type(raw.get("active")) is not bool:
+        raise ValueError("Lockdown-Status ist beschädigt")
+    return raw
 
 
 def is_locked_down(db: Database | None = None) -> bool:
@@ -57,9 +83,144 @@ def _mountpoints() -> list[str]:
         # rstrip: "/" fällt so heraus, damit nie das Root-Dateisystem remountet wird.
         mountpoint = str(pair.get("mountpoint") or "").strip().rstrip("/")
         if pair.get("require_mountpoint") and mountpoint.startswith("/"):
-            if mountpoint not in found:
+            if os.name == "posix":
+                mountpoint = os.path.realpath(mountpoint)
+            if mountpoint != "/" and mountpoint not in found:
                 found.append(mountpoint)
     return found[:_MAX_MOUNTS]
+
+
+def _mount_info(paths: set[str]) -> dict[str, tuple[list[str], bool]]:
+    """Find exact mounts and their stable source, including read-only bind mounts."""
+    if not paths:
+        return {}
+    found = {}
+    ambiguous = set()
+
+    def unescape(value: str) -> str:
+        return _MOUNT_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), value)
+
+    with _MOUNTINFO.open(encoding="utf-8", errors="surrogateescape") as entries:
+        for line in entries:
+            before, separator, after = line.partition(" - ")
+            fields, filesystem = before.split(), after.split()
+            if not separator or len(fields) < 6 or len(filesystem) < 3:
+                raise ValueError("Mount-Tabelle ist unvollständig")
+            mountpoint = unescape(fields[4])
+            if mountpoint not in paths:
+                continue
+            if mountpoint in found:
+                ambiguous.add(mountpoint)
+                continue
+            identity = [unescape(filesystem[1]), unescape(fields[3]), filesystem[0]]
+            read_only = "ro" in fields[5].split(",") or "ro" in filesystem[2].split(",")
+            found[mountpoint] = (identity, read_only)
+    return {path: mount for path, mount in found.items() if path not in ambiguous}
+
+
+def _mounts_to_verify(state: dict[str, Any]) -> dict[str, list[str] | None]:
+    if "mounts_to_verify" in state:
+        mounts = state["mounts_to_verify"]
+        if not isinstance(mounts, dict) or any(
+            not isinstance(path, str)
+            or not path.startswith("/")
+            or path == "/"
+            or (
+                identity is not None
+                and (
+                    not isinstance(identity, list)
+                    or len(identity) != 3
+                    or any(not isinstance(value, str) for value in identity)
+                )
+            )
+            for path, identity in mounts.items()
+        ):
+            raise ValueError("Aufgezeichnete Mounts des Lockdowns sind beschädigt")
+        return mounts.copy()
+
+    # Older lock states only stored successful entries in the clipped report.
+    report = state.get("report") or {}
+    mounts = {
+        path: None
+        for entry in report.get("remount") or []
+        if isinstance(entry, dict)
+        and entry.get("ok") is True
+        and isinstance(path := entry.get("mountpoint"), str)
+        and path.startswith("/")
+        and path != "/"
+    }
+    if report.get("remount_omitted"):
+        for path in _mountpoints():
+            mounts.setdefault(path, None)
+    return mounts
+
+
+def _secure_mounts(
+    database: Database, state: dict[str, Any], run: Callable[..., Any]
+) -> list[dict[str, Any]]:
+    candidates = _mountpoints()
+    current = _mount_info(set(candidates))
+    tracked = state["mounts_to_verify"]
+    new_mounts = set()
+    for path, (identity, read_only) in current.items():
+        if not read_only and path not in tracked:
+            tracked[path] = identity
+            new_mounts.add(path)
+
+    # Persist the expected filesystem before making any change. An interrupted
+    # activation must retain the mount checks even when the report was never saved.
+    if new_mounts:
+        database.runtime_set(_KEY, state)
+
+    report = []
+    failed_new_mounts = set()
+    for path in candidates:
+        mount = current.get(path)
+        if mount is None:
+            report.append(
+                {
+                    "mountpoint": path,
+                    "ok": False,
+                    "error": "Mount fehlt oder ist nicht eindeutig",
+                }
+            )
+        elif mount[1]:
+            report.append(
+                {
+                    "mountpoint": path,
+                    "ok": True,
+                    "error": None,
+                    "already_read_only": True,
+                }
+            )
+        elif tracked[path] not in (None, mount[0]):
+            report.append(
+                {
+                    "mountpoint": path,
+                    "ok": False,
+                    "error": "Ein anderes Dateisystem ist eingehängt",
+                }
+            )
+        else:
+            entry = _remount_ro(path, run)
+            report.append(entry)
+            if not entry["ok"] and path in new_mounts:
+                failed_new_mounts.add(path)
+
+    # A failed command may still have changed a mount. Only forget a new
+    # candidate after confirming it still has its original writable state.
+    if failed_new_mounts:
+        try:
+            after = _mount_info(failed_new_mounts)
+        except (OSError, ValueError):
+            logger.exception(
+                "Fehlgeschlagene Lockdown-Remounts konnten nicht geprüft werden"
+            )
+        else:
+            for path, mount in after.items():
+                if mount == (tracked[path], False):
+                    del tracked[path]
+    return report
 
 
 def _remount_ro(mountpoint: str, run: Callable[..., Any]) -> dict[str, Any]:
@@ -124,13 +285,22 @@ def activate_lockdown(
     db: Database | None = None,
     run: Callable[..., Any] = subprocess.run,
 ) -> dict[str, Any]:
+    database = db or get_db()
+    with _transition(database):
+        return _activate_lockdown(
+            actor=actor, reason=reason, database=database, run=run
+        )
+
+
+def _activate_lockdown(
+    *, actor: str, reason: str, database: Database, run: Callable[..., Any]
+) -> dict[str, Any]:
     # Spät importiert, damit Scheduler/Jobs is_locked_down ohne Importzyklus nutzen können.
     from .auth import bump_session_version
     from .jobs import rclone_sync, runtime_state
     from .jobs.pbs_backup import PBS_CANCEL_SCOPE
     from .scheduler_control import pause_scheduler
 
-    database = db or get_db()
     actor = str(actor or "system").strip()[:128] or "system"
     reason = str(reason or "").strip()[:300]
     scopes = (runtime_state.DEFAULT_CANCEL_SCOPE, PBS_CANCEL_SCOPE)
@@ -142,6 +312,7 @@ def activate_lockdown(
         "reason": reason,
         "report": {},
         "previous_pause": previous_pause.get("result") or {"paused": False},
+        "mounts_to_verify": _mounts_to_verify(lockdown_state(database)),
     }
     report: dict[str, Any] = {"state": _step(database.runtime_set, _KEY, state)}
     report["cancel"] = {scope: _step(rclone_sync.cancel_job, scope) for scope in scopes}
@@ -159,9 +330,7 @@ def activate_lockdown(
         )["until"]
     )
     try:
-        report["remount"] = [
-            _remount_ro(mountpoint, run) for mountpoint in _mountpoints()
-        ]
+        report["remount"] = _secure_mounts(database, state, run)
     except Exception as exc:
         logger.exception("Mountpoints für den Lockdown nicht lesbar")
         report["remount"], report["remount_error"] = [], _error(exc)
@@ -194,18 +363,51 @@ def activate_lockdown(
 
 
 def release_lockdown(*, actor: str, db: Database | None = None) -> dict[str, Any]:
+    database = db or get_db()
+    with _transition(database):
+        return _release_lockdown(actor=actor, database=database)
+
+
+def _release_lockdown(*, actor: str, database: Database) -> dict[str, Any]:
     from .scheduler_control import pause_scheduler, resume_scheduler
 
-    database = db or get_db()
     state = lockdown_state(database)
     if not state["active"]:
         return {"released": False, "manual_steps": []}
-    remounted = [
-        str(entry["mountpoint"])
-        for entry in (state.get("report") or {}).get("remount") or []
-        if isinstance(entry, dict) and entry.get("ok") is True
-    ]
-    database.runtime_delete(_KEY)
+    expected = _mounts_to_verify(state)
+    manual_steps = []
+    blocked_mounts = []
+    mount_info_failed = False
+    try:
+        current = _mount_info(set(expected))
+    except (OSError, ValueError):
+        logger.exception("Mounts beim Aufheben des Lockdowns nicht prüfbar")
+        current = {}
+        mount_info_failed = True
+
+    for path, identity in expected.items():
+        mount = current.get(path)
+        if mount_info_failed:
+            reason = "Mount-Status konnte nicht geprüft werden"
+        elif mount is None:
+            reason = "Mount fehlt oder ist nicht eindeutig"
+        elif identity is not None and mount[0] != identity:
+            reason = "Ein anderes Dateisystem ist eingehängt"
+        elif mount[1]:
+            reason = "Dateisystem ist noch schreibgeschützt"
+            manual_steps.append(f"mount -o remount,rw {shlex.quote(path)}")
+        else:
+            continue
+        blocked_mounts.append({"mountpoint": path, "reason": reason})
+
+    if blocked_mounts:
+        return {
+            "released": False,
+            "manual_steps": manual_steps,
+            "blocked_mounts": blocked_mounts,
+            "scheduler": {"restored_pause": False},
+        }
+
     previous = state.get("previous_pause") or {}
     restored_pause = False
     if previous.get("paused") and previous.get("until"):
@@ -221,15 +423,14 @@ def release_lockdown(*, actor: str, db: Database | None = None) -> dict[str, Any
             pass
     if not restored_pause:
         resume_scheduler(actor=actor, db=database)
+    database.runtime_delete(_KEY)
     database.audit_add(
         "lockdown_released",
         actor=str(actor or "system")[:128],
-        details={"since": state.get("since"), "remounted_ro": remounted},
+        details={"since": state.get("since"), "verified_mounts": list(expected)},
     )
     return {
         "released": True,
-        "manual_steps": [
-            f"mount -o remount,rw {shlex.quote(mountpoint)}" for mountpoint in remounted
-        ],
+        "manual_steps": [],
         "scheduler": {"restored_pause": restored_pause},
     }

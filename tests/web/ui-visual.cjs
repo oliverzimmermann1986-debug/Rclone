@@ -62,7 +62,7 @@ async function serve(request, response) {
     }
     response.writeHead(200, {
       'Content-Type': mime[path.extname(file)] || 'application/octet-stream',
-      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:",
+      'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:",
       'Cache-Control': 'no-store',
       'Set-Cookie': 'rclone_sync_csrf=synthetic-ui-csrf; Path=/; SameSite=Strict',
     });

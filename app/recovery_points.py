@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import codecs
+import hashlib
 import json
 import os
 import stat
 import subprocess
 import sys
 import threading
+import time
 from contextlib import ExitStack, closing
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from .jobs.rclone_sync import RESERVED_SUBTREES
 from .jobs.restore_test import _endpoints
 from .rclone_args import (
     UnsafeRcloneConfigError,
@@ -32,9 +35,16 @@ MAX_BROWSE_SCAN = 10_000
 MAX_REMOTE_BYTES = 8 * 1024 * 1024
 MAX_REMOTE_LINE_BYTES = 16 * 1024
 REMOTE_TIMEOUT_SECONDS = 60
+SEARCH_POINT_LIMIT = 25
+SEARCH_FILE_LIMIT = 5000
+SEARCH_SECONDS = 40
 
 
 class RecoveryPointError(ValueError):
+    pass
+
+
+class RecoverySearchCursorError(RecoveryPointError):
     pass
 
 
@@ -66,13 +76,21 @@ def _safe_relative(value: str) -> str:
     return "" if raw in {"", "."} else candidate.as_posix()
 
 
-def _local_browse(root: str, relative: str) -> tuple[list[dict[str, Any]], bool]:
+def _local_browse(
+    root: str,
+    relative: str,
+    *,
+    max_items: int | None = None,
+    deadline: float | None = None,
+) -> tuple[list[dict[str, Any]], bool]:
     """Read bounded metadata once, never following an entry's symlink.
 
     POSIX traversal and scanning stay anchored to no-follow directory handles.
     Other platforms reject links/reparse points and check directory identities;
     they do not provide the same descriptor-relative race guarantee.
     """
+    if max_items is None:
+        max_items = MAX_BROWSE_ITEMS
     relative = _safe_relative(relative)
     # Do not resolve a root that may have been replaced since point_target().
     # Every component, including the root itself, must pass the no-follow walk.
@@ -110,12 +128,16 @@ def _local_browse(root: str, relative: str) -> tuple[list[dict[str, Any]], bool]
                 scan_target = directory
             entries = stack.enter_context(os.scandir(scan_target))
             for index, entry in enumerate(entries):
-                if index >= MAX_BROWSE_SCAN:
+                if index >= MAX_BROWSE_SCAN or (
+                    deadline is not None and time.monotonic() >= deadline
+                ):
                     truncated = True
                     break
                 try:
                     info = entry.stat(follow_symlinks=False)
                 except OSError:
+                    if deadline is not None:
+                        truncated = True
                     continue
                 is_dir = stat.S_ISDIR(info.st_mode)
                 is_file = stat.S_ISREG(info.st_mode)
@@ -147,7 +169,7 @@ def _local_browse(root: str, relative: str) -> tuple[list[dict[str, Any]], bool]
             "Recovery-Ordner konnte nicht sicher gelesen werden"
         ) from exc
     items.sort(key=lambda item: (not item["is_dir"], item["name"].casefold()))
-    return items[:MAX_BROWSE_ITEMS], truncated or len(items) > MAX_BROWSE_ITEMS
+    return items[:max_items], truncated or len(items) > max_items
 
 
 def _is_link_stat(info: os.stat_result) -> bool:
@@ -218,12 +240,19 @@ def _parse_point_time(name: str, display_timezone: ZoneInfo) -> float | None:
     return None
 
 
-def _remote_chunks(command: list[str]) -> Iterator[bytes]:
+def _remote_chunks(
+    command: list[str], *, deadline: float | None = None
+) -> Iterator[bytes]:
     """Bound output while a watchdog also covers a blocked pipe read."""
     try:
         assert_safe_rclone_config()
     except UnsafeRcloneConfigError as exc:
         raise RecoveryPointError(f"Unsichere rclone-Konfiguration: {exc}") from exc
+    timeout = REMOTE_TIMEOUT_SECONDS
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            raise RecoveryPointError("Recovery-Listing hat das Zeitlimit überschritten")
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -245,7 +274,7 @@ def _remote_chunks(command: list[str]) -> Iterator[bytes]:
     watchdog = None
     total = 0
     try:
-        watchdog = threading.Timer(REMOTE_TIMEOUT_SECONDS, kill_on_timeout)
+        watchdog = threading.Timer(timeout, kill_on_timeout)
         watchdog.daemon = True
         watchdog.start()
         assert process.stdout is not None
@@ -283,9 +312,9 @@ def _remote_chunks(command: list[str]) -> Iterator[bytes]:
             raise cleanup_error
 
 
-def _remote_lines(command: list[str]) -> Iterator[str]:
+def _remote_lines(command: list[str], **options) -> Iterator[str]:
     pending = b""
-    with closing(_remote_chunks(command)) as chunks:
+    with closing(_remote_chunks(command, **options)) as chunks:
         for block in chunks:
             lines = (pending + block).split(b"\n")
             pending = lines.pop()
@@ -299,8 +328,12 @@ def _remote_lines(command: list[str]) -> Iterator[str]:
             yield pending.decode("utf-8", errors="replace")
 
 
-def _remote_listing(command: list[str]) -> tuple[list[dict[str, Any]], bool]:
+def _remote_listing(
+    command: list[str], *, max_items: int | None = None, **options
+) -> tuple[list[dict[str, Any]], bool]:
     """Decode only the displayed entries plus one sentinel for truncation."""
+    if max_items is None:
+        max_items = MAX_BROWSE_ITEMS
     decoder = json.JSONDecoder()
     utf8 = codecs.getincrementaldecoder("utf-8")()
     pending = ""
@@ -344,23 +377,23 @@ def _remote_listing(command: list[str]) -> tuple[list[dict[str, Any]], bool]:
             raise RecoveryPointError("Recovery-Punkt lieferte ungültige Daten")
 
     try:
-        with closing(_remote_chunks(command)) as chunks:
+        with closing(_remote_chunks(command, **options)) as chunks:
             for block in chunks:
                 pending += utf8.decode(block)
                 for item in parse():
                     items.append(item)
-                    if len(items) > MAX_BROWSE_ITEMS:
-                        return items[:MAX_BROWSE_ITEMS], True
+                    if len(items) > max_items:
+                        return items[:max_items], True
             pending += utf8.decode(b"", final=True)
             items.extend(parse(final=True))
     except RecoveryPointError:
         raise
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise RecoveryPointError("Recovery-Punkt lieferte ungültige Daten") from exc
-    return items, False
+    return items[:max_items], len(items) > max_items
 
 
-def _remote_directories(root: str) -> list[str]:
+def _remote_directories(root: str, **options) -> list[str]:
     command = [
         "rclone",
         "lsf",
@@ -373,7 +406,7 @@ def _remote_directories(root: str) -> list[str]:
         root,
     ]
     names = []
-    with closing(_remote_lines(command)) as lines:
+    with closing(_remote_lines(command, **options)) as lines:
         for index, line in enumerate(lines):
             if index >= MAX_BROWSE_SCAN:
                 raise RecoveryPointError(
@@ -385,7 +418,12 @@ def _remote_directories(root: str) -> list[str]:
 
 
 def list_points(
-    config: Mapping[str, Any], pair: Mapping[str, Any], *, _side: str = "local"
+    config: Mapping[str, Any],
+    pair: Mapping[str, Any],
+    *,
+    _side: str = "local",
+    _deadline: float | None = None,
+    _issues: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     from .recovery_snapshots import SnapshotError, list_snapshots
 
@@ -425,7 +463,13 @@ def list_points(
         remote_pair["backup_dir"] = remote_root or ""
         # Reuse the same bounded archive listing for the other side. Full
         # snapshots remain bound to the original pair and are listed only once.
-        remote_points = list_points(remote_config, remote_pair, _side="remote")
+        remote_points = list_points(
+            remote_config,
+            remote_pair,
+            _side="remote",
+            _deadline=_deadline,
+            _issues=_issues,
+        )
         result.append(
             {
                 "id": "current-remote",
@@ -443,7 +487,18 @@ def list_points(
     if not root:
         return result
     if _is_remote(root):
-        names = _remote_directories(root)
+        options = (
+            {"deadline": min(_deadline, time.monotonic() + 8)}
+            if _deadline is not None
+            else {}
+        )
+        try:
+            names = _remote_directories(root, **options)
+        except (RecoveryPointError, OSError, subprocess.SubprocessError):
+            if _issues is None:
+                raise
+            _issues.add("version_catalog")
+            return result
     else:
         directory = Path(root).expanduser()
         if not directory.is_dir():
@@ -476,11 +531,17 @@ def list_points(
         key=lambda item: (float(item.get("created_at") or 0), str(item["id"])),
         reverse=True,
     )
+    if _issues is not None and len(points) > MAX_POINTS:
+        _issues.add("version_catalog_limit")
     return result + points[:MAX_POINTS]
 
 
 def point_target(
-    config: Mapping[str, Any], pair: Mapping[str, Any], point_id: str
+    config: Mapping[str, Any],
+    pair: Mapping[str, Any],
+    point_id: str,
+    *,
+    _known_ids: set[str] | None = None,
 ) -> str:
     value = str(point_id or "current")
     if value.startswith("full-"):
@@ -497,10 +558,9 @@ def point_target(
         and str(pair.get("direction") or "bisync").lower() == "bisync"
     ):
         return str(pair.get("remote") or "")
-    known = {
-        str(item["id"]) for item in list_points(config, pair) if item["id"] != "current"
-    }
-    if value not in known:
+    if _known_ids is None:
+        _known_ids = {str(item["id"]) for item in list_points(config, pair)}
+    if value not in _known_ids:
         raise RecoveryPointError("Recovery-Punkt nicht gefunden")
     side, separator, archive_id = value.partition(":")
     if separator and side in {"local", "remote"}:
@@ -547,6 +607,217 @@ def browse_point(
         "items": items,
         "truncated": truncated,
     }
+
+
+def _searchable_path(value: str) -> bool:
+    parts = PurePosixPath(value).parts
+    return (
+        bool(parts)
+        and not any(part in RESERVED_SUBTREES for part in parts)
+        and "\\" not in value
+        and len(value) <= 1024
+        and _safe_relative(value) == value
+    )
+
+
+def _search_local(root: str, deadline: float) -> tuple[list[dict[str, Any]], bool]:
+    pending = [""]
+    files = []
+    visited = 0
+    partial = False
+    while pending:
+        if visited >= SEARCH_FILE_LIMIT or time.monotonic() >= deadline:
+            return files, True
+        relative = pending.pop()
+        try:
+            entries, limited = _local_browse(
+                root, relative, max_items=SEARCH_FILE_LIMIT - visited, deadline=deadline
+            )
+        except RecoveryPointError:
+            if not relative:
+                raise
+            partial = True
+            continue
+        partial = partial or limited
+        visited += max(1, len(entries))
+        for entry in reversed(entries):
+            path = entry["path"]
+            try:
+                if not _searchable_path(path):
+                    continue
+            except RecoveryPointError:
+                continue
+            if entry["is_dir"]:
+                pending.append(path)
+            else:
+                files.append(entry)
+    return files, partial
+
+
+def _search_entries(
+    config: Mapping[str, Any],
+    pair: Mapping[str, Any],
+    point: Mapping[str, Any],
+    known_ids: set[str],
+    deadline: float,
+) -> tuple[list[dict[str, Any]], bool]:
+    from .recovery_snapshots import load_manifest
+
+    point_id = point["id"]
+    if point_id.startswith("full-"):
+        manifest = load_manifest(config, pair, point_id)
+        return [
+            {**entry, "modified_at": point.get("created_at")}
+            for entry in manifest["entries"]
+        ], False
+    target = point_target(config, pair, point_id, _known_ids=known_ids)
+    if not _is_remote(target):
+        return _search_local(target, deadline)
+    excludes = [
+        arg for name in RESERVED_SUBTREES for arg in ("--exclude", f"/{name}/**")
+    ]
+    entries, limited = _remote_listing(
+        [
+            "rclone",
+            "lsjson",
+            "--recursive",
+            "--files-only",
+            "--no-mimetype",
+            *excludes,
+            "--",
+            target,
+        ],
+        max_items=SEARCH_FILE_LIMIT,
+        deadline=min(deadline, time.monotonic() + 12),
+    )
+    return [
+        {
+            "path": entry["Path"],
+            "size": entry.get("Size"),
+            "modified_at": entry.get("ModTime"),
+        }
+        for entry in entries
+        if isinstance(entry.get("Path"), str) and not entry.get("IsDir")
+    ], limited
+
+
+def search_points(
+    config: Mapping[str, Any],
+    pair: Mapping[str, Any],
+    needle: str,
+    *,
+    offset: int,
+    limit: int,
+    cursor_point: str | None = None,
+    after: str | None = None,
+) -> dict[str, Any]:
+    from .recovery_snapshots import SnapshotError
+
+    deadline = time.monotonic() + SEARCH_SECONDS
+    issues: set[str] = set()
+    points = list_points(config, pair, _deadline=deadline, _issues=issues)
+    if cursor_point is not None:
+        cursor_offset = next(
+            (
+                index
+                for index, point in enumerate(points)
+                if point["id"] == cursor_point
+            ),
+            None,
+        )
+        if cursor_offset is None:
+            raise RecoverySearchCursorError(
+                "Der Wiederherstellungspunkt ist nicht mehr verfügbar"
+            )
+        offset = cursor_offset
+    known_ids = {point["id"] for point in points}
+    results = []
+    checked = partial = unavailable = inspected = 0
+    next_cursor = None
+    for point in points[offset : offset + SEARCH_POINT_LIMIT]:
+        if time.monotonic() >= deadline:
+            issues.add("time_limit")
+            break
+        inspected += 1
+        try:
+            entries, limited = _search_entries(config, pair, point, known_ids, deadline)
+        except (RecoveryPointError, SnapshotError, OSError, subprocess.SubprocessError):
+            unavailable += 1
+            continue
+        # Backends can return the same entries in a different order each time.
+        entries.sort(key=lambda item: item["path"])
+        if point["id"] == cursor_point and after is not None:
+            anchor = next(
+                (
+                    index
+                    for index, entry in enumerate(entries)
+                    if _search_anchor(entry["path"]) == after
+                ),
+                None,
+            )
+            if anchor is None:
+                raise RecoverySearchCursorError(
+                    "Der Suchstand hat sich geändert. Bitte suche erneut."
+                )
+            entries = entries[anchor + 1 :]
+        for entry in entries:
+            if time.monotonic() >= deadline:
+                issues.add("time_limit")
+                limited = True
+                break
+            path = entry["path"]
+            if needle not in path.casefold():
+                continue
+            try:
+                if not _searchable_path(path):
+                    continue
+            except RecoveryPointError:
+                continue
+            if len(results) >= limit:
+                issues.add("result_limit")
+                limited = True
+                next_cursor = {
+                    "point_id": point["id"],
+                    "after": _search_anchor(results[-1]["path"]),
+                }
+                break
+            results.append(
+                {
+                    "point_id": point["id"],
+                    "point_label": point.get("label") or point["id"],
+                    "path": path,
+                    "name": PurePosixPath(path).name,
+                    "size": entry.get("size"),
+                    "modified_at": entry.get("modified_at"),
+                }
+            )
+        if limited:
+            partial += 1
+        else:
+            checked += 1
+        if len(results) >= limit:
+            break
+    next_offset = offset + inspected
+    return {
+        "results": results,
+        "coverage": {
+            "total_points": len(points),
+            "offset": offset,
+            "complete_points": checked,
+            "partial_points": partial,
+            "unavailable_points": unavailable,
+            "issues": sorted(issues),
+            "next_cursor": next_cursor,
+            "next_offset": next_offset
+            if inspected and next_offset < len(points)
+            else None,
+        },
+    }
+
+
+def _search_anchor(path: str) -> str:
+    # Keep the query small even for deeply nested non-ASCII paths.
+    return hashlib.sha256(path.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 def _local_inventory(root: str) -> tuple[dict[str, tuple[int, str]], bool]:

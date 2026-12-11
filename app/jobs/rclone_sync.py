@@ -122,6 +122,13 @@ _SINGLE_VALUE_RCLONE_FLAGS = {
     "--tpslimit-burst",
     "--transfers",
 }
+_PREFLIGHT_LOG_ARGS = [
+    "--log-level",
+    "NOTICE",
+    "--log-format",
+    "date,time",
+    "--use-json-log=false",
+]
 
 
 class RcloneWatchdogTimeout(subprocess.TimeoutExpired):
@@ -595,7 +602,7 @@ def _dedupe_single_value_rclone_args(args: list[str]) -> list[str]:
     return normalized
 
 
-RESERVED_SUBTREES = ("Sicherpfad", ".sicherpfad-snapshots", ".rclone-versions")
+RESERVED_SUBTREES = ("Sicherpfad", ".sicherpfad-snapshots", ".rclone-versions", ".zfs")
 
 
 def _protected_filter_args(
@@ -964,6 +971,23 @@ def _backup_dir_args(
     backup = cfg.get("backup", default={}) or {}
     generic = str(pair.get("backup_dir") or backup.get("backup_dir") or "").strip()
     stamp = datetime.now().strftime("%Y-%m-%dT%H-%M-%S")
+
+    def checked_backup_path(root: str, spec: str) -> str:
+        if any(ch in spec for ch in ("\x00", "\r", "\n")) or ".." in re.split(
+            r"[:/\\]+", spec.replace("{date}", "x")
+        ):
+            raise ValueError(
+                "backup_dir enthält unzulässige Zeichen oder Pfadnavigation"
+            )
+        resolved = _resolve_backup_path(root, spec, stamp)
+        if (_is_remote(spec) or spec.startswith("/")) and any(
+            _paths_overlap(resolved, endpoint) for endpoint in (src, dst)
+        ):
+            raise ValueError(
+                "backup_dir darf nicht mit Quell- oder Zielpfad überlappen"
+            )
+        return resolved
+
     if verb == "bisync":
         dir1 = str(pair.get("backup_dir1") or backup.get("backup_dir1") or "").strip()
         dir2 = str(pair.get("backup_dir2") or backup.get("backup_dir2") or "").strip()
@@ -972,16 +996,16 @@ def _backup_dir_args(
             dir2 = dir2 or generic
         args: list[str] = []
         if dir1:
-            args += ["--backup-dir1", _resolve_backup_path(src, dir1, stamp)]
+            args += ["--backup-dir1", checked_backup_path(src, dir1)]
         if dir2:
-            args += ["--backup-dir2", _resolve_backup_path(dst, dir2, stamp)]
+            args += ["--backup-dir2", checked_backup_path(dst, dir2)]
         if generic and not dir1 and not dir2:
             logger.warning(
                 "Absolutes backup_dir kann bei bisync nicht beiden Seiten sicher zugeordnet werden; nutze backup_dir1/backup_dir2"
             )
         return args
     if generic:
-        return ["--backup-dir", _resolve_backup_path(dst, generic, stamp)]
+        return ["--backup-dir", checked_backup_path(dst, generic)]
     return []
 
 
@@ -1237,6 +1261,24 @@ def _build_pair_command(
     cmd += effective_args
     if dry_run and "--dry-run" not in cmd:
         cmd.append("--dry-run")
+        options = {argument.split("=", 1)[0] for argument in effective_args}
+        custom_logging = bool(
+            options & {"--quiet", "--verbose", "--log-format", "--use-json-log"}
+        ) or any(re.fullmatch(r"-[A-Za-z]*[qv][A-Za-z]*", option) for option in options)
+        redirected_logging = any(
+            os.getenv(key)
+            for key in (
+                "RCLONE_QUIET",
+                "RCLONE_VERBOSE",
+                "RCLONE_LOG_FILE",
+                "RCLONE_SYSLOG",
+                "RCLONE_LOG_SYSTEMD",
+            )
+        )
+        if not (allow_unsafe or custom_logging or redirected_logging):
+            # The matrix parser needs text NOTICE records even when production
+            # uses a more restrictive log level.
+            cmd = _dedupe_single_value_rclone_args(cmd + _PREFLIGHT_LOG_ARGS)
     cmd += ["--", src, dst]
     return cmd, verb, direction, mode
 
@@ -1764,6 +1806,13 @@ def _sync_mounted_pair(
             config_snapshot=config_snapshot,
             exclude_paths=exclude_paths,
         )
+        if dry_run:
+            separator = cmd.index("--")
+            if (
+                cmd[separator - len(_PREFLIGHT_LOG_ARGS) : separator]
+                == _PREFLIGHT_LOG_ARGS
+            ):
+                summary["preflight_log_format"] = "rclone-text-v1"
         summary.update(
             {
                 "verb": verb,
@@ -1773,6 +1822,59 @@ def _sync_mounted_pair(
             }
         )
         logger.info("[%s] [%s/%s] %s", name, direction, mode, summary["command"])
+
+        if is_cancelled():
+            summary["error"] = "Vor Start abgebrochen"
+            summary["cancelled"] = True
+            runtime_state.update_pair(run_id, name, "cancelled", error=summary["error"])
+            return summary
+
+        quarantine_db = None if dry_run else get_db()
+        if quarantine_db is not None and protection.active_quarantine(
+            quarantine_db, pair=pair, configured_pairs=backup.get("pairs") or ()
+        ):
+            summary.update({"error": "Datenweg ist quarantänisiert", "skipped": True})
+            runtime_state.update_pair(run_id, name, "error", error=summary["error"])
+            return summary
+
+        pre_hook_name = str(pair.get("pre_hook") or "").strip()
+        if pre_hook_name:
+            from ..hooks import HookSecurityError, run_hook
+
+            try:
+                hook_res = run_hook(
+                    pre_hook_name,
+                    phase="pre",
+                    pair_name=name,
+                    direction=direction,
+                    mode=mode,
+                    dry_run=dry_run,
+                    status="",
+                    config_snapshot=config_snapshot,
+                )
+            except (HookSecurityError, ValueError) as exc:
+                hook_res = {
+                    "ok": False,
+                    "hook": pre_hook_name,
+                    "phase": "pre",
+                    "error": str(exc),
+                }
+            summary["pre_hook"] = hook_res
+            if not hook_res.get("ok"):
+                message = (
+                    f"Pre-Hook '{pre_hook_name}' fehlgeschlagen: "
+                    f"{hook_res.get('error') or 'Exit != 0'}"
+                )
+                logger.error("[%s] %s", name, message)
+                summary.update({"error": message, "skipped": True})
+                runtime_state.update_pair(run_id, name, "error", error=message)
+                return summary
+
+        if is_cancelled():
+            summary["error"] = "Vor Start abgebrochen"
+            summary["cancelled"] = True
+            runtime_state.update_pair(run_id, name, "cancelled", error=summary["error"])
+            return summary
 
         anomaly_finding: dict[str, Any] | None = None
         if not dry_run:
@@ -1823,9 +1925,13 @@ def _sync_mounted_pair(
                 file_drop = float(anomaly_finding.get("file_drop_percent") or 0)
                 size_drop = float(anomaly_finding.get("size_drop_percent") or 0)
                 message = (
-                    "Unerwarteter Rückgang der Quelle: "
-                    f"Dateien {file_drop:.1f} %, Größe {size_drop:.1f} %. "
-                    "Destruktiver Lauf wurde quarantänisiert."
+                    "Anomalieprüfung konnte die Quelle nicht messen; Lauf wurde quarantänisiert."
+                    if anomaly_finding.get("reason") == "measurement_failed"
+                    else (
+                        "Unerwarteter Rückgang der Quelle: "
+                        f"Dateien {file_drop:.1f} %, Größe {size_drop:.1f} %. "
+                        "Lauf wurde quarantänisiert."
+                    )
                 )
                 logger.error("[%s] %s", name, message)
                 summary.update(
@@ -1848,55 +1954,24 @@ def _sync_mounted_pair(
                 )
                 return summary
 
-        if is_cancelled():
-            summary["error"] = "Vor Start abgebrochen"
-            summary["cancelled"] = True
-            runtime_state.update_pair(run_id, name, "cancelled", error=summary["error"])
-            return summary
-
-        pre_hook_name = str(pair.get("pre_hook") or "").strip()
-        if pre_hook_name:
-            from ..hooks import HookSecurityError, run_hook
-
-            try:
-                hook_res = run_hook(
-                    pre_hook_name,
-                    phase="pre",
-                    pair_name=name,
-                    direction=direction,
-                    mode=mode,
-                    dry_run=dry_run,
-                    status="",
-                    config_snapshot=config_snapshot,
-                )
-            except (HookSecurityError, ValueError) as exc:
-                hook_res = {
-                    "ok": False,
-                    "hook": pre_hook_name,
-                    "phase": "pre",
-                    "error": str(exc),
-                }
-            summary["pre_hook"] = hook_res
-            if not hook_res.get("ok"):
-                message = (
-                    f"Pre-Hook '{pre_hook_name}' fehlgeschlagen: "
-                    f"{hook_res.get('error') or 'Exit != 0'}"
-                )
-                logger.error("[%s] %s", name, message)
-                summary.update({"error": message, "skipped": True})
-                runtime_state.update_pair(run_id, name, "error", error=message)
-                return summary
+        def pre_spawn_check() -> tuple[bool, str]:
+            if not dry_run and protection.active_quarantine(
+                get_db(), pair=pair, configured_pairs=backup.get("pairs") or ()
+            ):
+                return False, "Datenweg wurde vor dem Prozessstart quarantänisiert"
+            return _recheck_local_endpoint_guards(pair, endpoint_guards)
 
         rc = _run_rclone_command(
             cmd,
             log_file,
             timeout_sec=timeout_sec,
             max_runtime_sec=max_runtime_sec,
+            header="# Sicherpfad Änderungsmatrix\n"
+            if summary.get("preflight_log_format")
+            else None,
             pair_name=name,
             run_id=run_id,
-            pre_spawn_check=lambda: _recheck_local_endpoint_guards(
-                pair, endpoint_guards
-            ),
+            pre_spawn_check=pre_spawn_check,
         )
         log_tail = read_log_tail(log_file)
         needs_resync = (
@@ -1934,9 +2009,7 @@ def _sync_mounted_pair(
                 header="\n\n=== AUTO RESYNC ===\n\n",
                 pair_name=name,
                 run_id=run_id,
-                pre_spawn_check=lambda: _recheck_local_endpoint_guards(
-                    pair, endpoint_guards
-                ),
+                pre_spawn_check=pre_spawn_check,
             )
             summary["resync_return_code"] = rc
             log_tail = read_log_tail(log_file)
@@ -2026,7 +2099,17 @@ def _sync_mounted_pair(
             from ..versions_lifecycle import apply_lifecycle
 
             try:
-                lifecycle = apply_lifecycle(config_snapshot, pair, dry_run=False)
+                lifecycle_db = get_db()
+                if lifecycle_db is not None and protection.active_quarantine(
+                    lifecycle_db, pair=pair, configured_pairs=backup.get("pairs") or ()
+                ):
+                    summary.setdefault(
+                        "warning",
+                        "Versionsordner wegen aktiver Quarantäne nicht ausgedünnt",
+                    )
+                    lifecycle = {"skipped": True}
+                else:
+                    lifecycle = apply_lifecycle(config_snapshot, pair, dry_run=False)
             except Exception:
                 logger.exception("[%s] Versionsordner-Ausdünnung fehlgeschlagen", name)
                 summary.setdefault(
@@ -2590,6 +2673,8 @@ def run_quick(
     reset_cancel_state: bool = True,
     config_snapshot: Optional[Mapping[str, Any]] = None,
 ) -> dict[str, Any]:
+    direction = str(direction or "").strip().lower()
+    mode = str(mode or "").strip().lower()
     effective_snapshot = (
         copy.deepcopy(dict(config_snapshot)) if config_snapshot is not None else None
     )
@@ -2615,7 +2700,7 @@ def run_quick(
     backup = cfg.get("backup", default={}) or {}
 
     def current_quarantine() -> dict[str, Any] | None:
-        if dry_run or not protection.is_destructive(pair):
+        if dry_run:
             return None
         return protection.active_quarantine(
             get_db(), pair=pair, configured_pairs=backup.get("pairs") or ()
@@ -2673,6 +2758,70 @@ def run_quick(
             "remote": remote_path,
             "local": local_path,
         }
+
+    anomaly_finding: dict[str, Any] | None = None
+    if not dry_run:
+        from ..ransomware_guard import preflight_ransomware_guard
+
+        guard_pair = dict(pair)
+        endpoints = protection._quarantine_endpoints(pair)
+        for configured in backup.get("pairs") or ():
+            if (
+                not isinstance(configured, Mapping)
+                or protection._quarantine_endpoints(configured) != endpoints
+            ):
+                continue
+            for key in (
+                "anomaly_guard",
+                "ransomware_guard",
+                "canary_file",
+                "canary_sha256",
+            ):
+                if key in configured:
+                    guard_pair[key] = configured[key]
+            break
+        database = get_db()
+        if direction in {"push", "bisync"}:
+            ransomware_finding = preflight_ransomware_guard(
+                database,
+                pair=guard_pair,
+                backup=backup,
+                source=local_path,
+            )
+            if ransomware_finding.get("blocked"):
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "quarantined": True,
+                    "ransomware": ransomware_finding,
+                    "error": str(
+                        ransomware_finding.get("message")
+                        or "Ransomware-Prüfung fehlgeschlagen"
+                    ),
+                    "remote": remote_path,
+                    "local": local_path,
+                }
+        anomaly_finding = protection.preflight_anomaly_guard(
+            database,
+            pair=guard_pair,
+            backup=backup,
+            source=local_path if direction in {"push", "bisync"} else remote_path,
+            filter_args=_filter_args(cfg, pair, "sync"),
+        )
+        if anomaly_finding.get("blocked"):
+            return {
+                "ok": False,
+                "skipped": True,
+                "quarantined": True,
+                "anomaly": anomaly_finding,
+                "error": (
+                    "Anomalieprüfung konnte die Quelle nicht messen"
+                    if anomaly_finding.get("reason") == "measurement_failed"
+                    else "Datenweg ist quarantänisiert oder die Quelle hat unerwartet Daten verloren"
+                ),
+                "remote": remote_path,
+                "local": local_path,
+            }
 
     # Bewusst neue lokale Ziele werden erst nach bestandenem Precheck angelegt.
     try:
@@ -2766,6 +2915,12 @@ def run_quick(
             }
         )
         summary.update(parse_final_stats(tail))
+        if summary["ok"] and anomaly_finding is not None:
+            protection.record_anomaly_baseline(
+                get_db(),
+                pair=guard_pair,
+                measurement=anomaly_finding.get("measurement"),
+            )
         if not summary["ok"]:
             summary["error"] = (
                 "Abgebrochen"

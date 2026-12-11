@@ -1,7 +1,11 @@
+from types import SimpleNamespace
+
+from fastapi import HTTPException
 import pytest
 
 from app import preflight_matrix
 from app.preflight_matrix import exclude_filter_args, job_matrix, parse_dry_run_log
+from app.routes import api_jobs
 
 LOG = (
     "# Sicherpfad rclone-Log\n"
@@ -178,3 +182,113 @@ def test_job_matrix_rejects_missing_and_non_dry_run(tmp_path):
         job_matrix(
             1, db=FakeDb(_backup_job({}, kind="restoretest")), logs_root=tmp_path
         )
+
+
+@pytest.fixture
+def successful_preflight(tmp_path):
+    log = tmp_path / "sync-a.log"
+    log.write_text(
+        "NOTICE: a.txt: Skipped copy as --dry-run is set\n", encoding="utf-8"
+    )
+    pair = {
+        "name": "a",
+        "direction": "push",
+        "ok": True,
+        "log_file": str(log),
+        "preflight_log_format": "rclone-text-v1",
+    }
+    job = {
+        **_backup_job({"ok": True, "total_pairs": 1, "pairs": [pair]}),
+        "status": "ok",
+        "config_revision": "original",
+    }
+    return job, pair
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "running"},
+        {"status": "error"},
+        {"status": "cancelled"},
+        {"config_revision": None},
+    ],
+)
+def test_preflight_matrix_does_not_authorize_unfinished_or_unbound_runs(
+    tmp_path, successful_preflight, change
+):
+    job, _pair = successful_preflight
+    result = job_matrix(7, db=FakeDb({**job, **change}), logs_root=tmp_path)
+    assert result["start_blocked_reason"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"ok": False},
+        {"log_file": ""},
+        {"preflight_log_format": None},
+        {"excluded_paths": ["not-previewed.txt"]},
+    ],
+)
+def test_preflight_matrix_does_not_authorize_incomplete_pair(
+    tmp_path, successful_preflight, change
+):
+    job, pair = successful_preflight
+    pair.update(change)
+    assert job_matrix(7, db=FakeDb(job), logs_root=tmp_path)["start_blocked_reason"]
+
+
+def test_preflight_matrix_does_not_authorize_truncated_logs(
+    tmp_path, successful_preflight, monkeypatch
+):
+    job, _pair = successful_preflight
+    monkeypatch.setattr(preflight_matrix, "_MAX_LOG_BYTES", 10)
+    assert job_matrix(7, db=FakeDb(job), logs_root=tmp_path)["start_blocked_reason"]
+
+
+def test_preflight_start_queues_only_reviewed_paths_under_the_bound_revision(
+    tmp_path, successful_preflight, monkeypatch
+):
+    job, _pair = successful_preflight
+    snapshot = {"backup": {"pairs": [{"name": "a"}, {"name": "another"}]}}
+    monkeypatch.setattr(
+        api_jobs,
+        "get_config",
+        lambda: SimpleNamespace(snapshot_with_revision=lambda: (snapshot, "original")),
+    )
+    monkeypatch.setattr(
+        api_jobs,
+        "job_matrix",
+        lambda job_id: job_matrix(job_id, db=FakeDb(job), logs_root=tmp_path),
+    )
+    queued = []
+    monkeypatch.setattr(
+        api_jobs, "_queue_backup", lambda **kwargs: queued.append(kwargs)
+    )
+    payload = api_jobs.BackupRunPayload(
+        expected_revision="original", exclude_paths={"a": ["a.txt"]}
+    )
+    api_jobs.run_backup_from_preflight(7, payload, "admin")
+    assert queued[0]["pairs_filter"] == ["a"]
+    assert queued[0]["config_snapshot"] is snapshot
+    assert queued[0]["exclude_paths"] == {"a": ["a.txt"]}
+    assert queued[0]["dry_run"] is False
+
+    with pytest.raises(HTTPException) as unknown_path:
+        api_jobs.run_backup_from_preflight(
+            7,
+            payload.model_copy(update={"exclude_paths": {"a": ["another.txt"]}}),
+            "admin",
+        )
+    assert unknown_path.value.status_code == 400
+    with pytest.raises(HTTPException) as stale:
+        api_jobs.run_backup_from_preflight(
+            7, payload.model_copy(update={"expected_revision": "stale"}), "admin"
+        )
+    assert stale.value.status_code == 409
+    job["status"] = "error"
+    with pytest.raises(HTTPException) as failed:
+        api_jobs.run_backup_from_preflight(7, payload, "admin")
+    assert failed.value.status_code == 409
+    assert len(queued) == 1

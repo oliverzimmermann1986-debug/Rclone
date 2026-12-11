@@ -324,13 +324,27 @@ def test_filter_character_classes_and_exact_filename_whitespace():
 def test_persisted_filter_save_survives_audit_failure(local_state, monkeypatch):
     _store, database = local_state
     original = api_config.get_filter_file()
+    monkeypatch.setattr(api_config, "require_reauthentication", lambda *_a: None)
     monkeypatch.setattr(
         database,
         "audit_add",
         lambda *_a, **_kw: (_ for _ in ()).throw(OSError("fixture audit")),
     )
     result = api_config.save_filter_file(
-        api_config.FilterPayload(content="- *.tmp\n", revision=original["revision"])
+        Request(
+            {
+                "type": "http",
+                "method": "PUT",
+                "path": "/api/config/filter-file",
+                "headers": [],
+            }
+        ),
+        api_config.FilterPayload(
+            content="- *.tmp\n",
+            revision=original["revision"],
+            current_password="fixture-password",
+        ),
+        user="admin",
     )
     assert result["ok"] is True
     assert api_config.get_filter_file()["content"] == "- *.tmp\n"
@@ -369,6 +383,7 @@ def test_inline_pair_validation_preserves_other_pairs_and_job_references(
         )
 
     monkeypatch.setattr(api_test.subprocess, "run", run)
+    monkeypatch.setattr(api_test, "bounded_rclone_capture", run)
     result = api_test.test_rclone(api_test.RcloneTest(pair=draft))
     assert result["ok"] is True and result["tested_unsaved"] is True
     assert calls[1][-1] == "cloud:changed-draft"
@@ -407,6 +422,7 @@ def test_explicit_pair_checks_local_targets_and_unreadable_cloud_sources_without
         )
 
     monkeypatch.setattr(api_test.subprocess, "run", run)
+    monkeypatch.setattr(api_test, "bounded_rclone_capture", run)
     result = api_test.test_rclone(api_test.RcloneTest(pair_index=0))
     assert result["ok"] is (not remote_source)
     assert tested == (

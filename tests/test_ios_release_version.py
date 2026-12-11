@@ -62,8 +62,9 @@ def test_codemagic_verifies_fetched_main_and_exact_signed_tag_before_release_cha
     config = (root / "codemagic.yaml").read_text(encoding="utf-8")
     provenance = config.index("ios_release_preflight.py")
     version_write = config.index("ios_release_version.py")
-    verifier_install = config.index("command -v gpg")
+    verifier_check = config.index("command -v gpg")
     assert "command -v gpg" in config
+    assert "brew install gnupg" not in config
 
     assert "refs/heads/main:refs/remotes/origin/main" in config
     assert "refs/tags/$CM_TAG:refs/tags/$CM_TAG" in config
@@ -76,7 +77,7 @@ def test_codemagic_verifies_fetched_main_and_exact_signed_tag_before_release_cha
     assert 'GPG_VERSION="$(gpg --version | head -n 1)"' in config
     assert "^gpg \\(GnuPG\\) 2\\.([4-9]|[1-9][0-9])\\." in config
     assert "gpg (GnuPG) 2.5.21" not in config
-    assert verifier_install < config.index("gpg --batch --quiet --import")
+    assert verifier_check < config.index("gpg --batch --quiet --import")
     assert config.index("IMPORTED_FINGERPRINT") < provenance
     assert config.index("gpg --batch --quiet --import") < provenance
     assert provenance < version_write
@@ -119,7 +120,7 @@ def test_codemagic_pins_the_verified_simulator_image():
     root = Path(__file__).parents[1]
     config = (root / "codemagic.yaml").read_text(encoding="utf-8")
 
-    assert "xcode: 26.4" in config
+    assert "xcode: latest" in config
     assert '-destination "platform=iOS Simulator,name=iPhone 17,OS=latest"' in config
 
 

@@ -473,6 +473,44 @@ export const jobsMethods = {
     this.pending.plan = false;
   },
 
+  openCloudTransfer() {
+    this.cloudTransfer = { show: true, source: '', destination: '' };
+    this.openDialog('cloudTransferDialog');
+  },
+
+  closeCloudTransfer() {
+    if (this.pending.cloudTransfer) return;
+    this.cloudTransfer.show = false;
+    this.restoreDialogFocus();
+  },
+
+  cloudTransferReady() {
+    const [source] = this.cloudTransfer.source.split(':');
+    const [destination, folder] = this.cloudTransfer.destination.split(':');
+    return !!(this.cloudTransfer.source.includes(':') && folder?.replaceAll('/', '').trim() &&
+      source && destination && source.toLowerCase() !== destination.toLowerCase());
+  },
+
+  async runCloudTransfer() {
+    if (!this.cloudTransferReady() || this.startBlocked()) return;
+    this.pending.cloudTransfer = true;
+    let result;
+    try {
+      result = await this.api('POST', '/api/cloud-transfer', {
+        source: this.cloudTransfer.source,
+        destination: this.cloudTransfer.destination,
+      });
+    } finally {
+      this.pending.cloudTransfer = false;
+    }
+    if (result?.job_id) {
+      this.closeCloudTransfer();
+      this.showToast('Cloud-Umzug gestartet');
+      this.refreshStatus(true);
+      this.showJob({ id: result.job_id, kind: 'cloudtransfer', status: 'running' });
+    }
+  },
+
   openQuick() {
     this.quick = emptyQuick();
     this.quickModal.show = true;
@@ -513,14 +551,90 @@ export const jobsMethods = {
 
   async showJob(job) {
     if (!job?.id) return;
+    this.stopJobLogStream();
     const jobId = job.id;
-    this.jobModal = { show: true, job: job || null, log: '', loading: true, logLoading: true, logSearch: '', logFilter: 'all', autoRefresh: true };
+    this.jobModal = { show: true, job: job || null, log: '', loading: true, logLoading: true, logSearch: '', logFilter: 'all', autoRefresh: true, liveStream: false };
     this.openDialog('jobDialog');
     const detail = await this.api('GET', `/api/jobs/${jobId}`, undefined, { requestKey: 'job-detail' });
     if (this.isStale(detail) || !this.jobModal.show || this.jobModal.job?.id !== jobId) return;
     if (detail) this.jobModal.job = detail;
-    await this.loadJobLog(false, jobId);
+    if (this.jobModal.job?.status === 'running' && this.jobModal.autoRefresh && window.EventSource) {
+      this.startJobLogStream(jobId);
+    } else {
+      await this.loadJobLog(false, jobId);
+    }
     this.jobModal.loading = false;
+  },
+
+  startJobLogStream(jobId) {
+    this.stopJobLogStream();
+    if (!jobId || !window.EventSource || !this.jobModal.show) return;
+    try {
+      const stream = new window.EventSource(`/api/jobs/${jobId}/log/stream?tail=500`);
+      this.jobLogSse = stream;
+      this.jobModal.liveStream = true;
+      stream.onmessage = (event) => {
+        if (this.jobLogSse !== stream || !this.jobModal.show || this.jobModal.job?.id !== jobId) return;
+        try {
+          const frame = JSON.parse(event.data);
+          if (frame.reset) {
+            this.jobModal.log = frame.chunk || '';
+            this.jobModal.logLoading = false;
+          } else if (frame.chunk) {
+            const combined = (this.jobModal.log || '') + frame.chunk;
+            this.jobModal.log = combined.length > 524288 ? combined.slice(-524288) : combined;
+          }
+          if (frame.status && this.jobModal.job) this.jobModal.job.status = frame.status;
+          if (frame.done) {
+            this.stopJobLogStream();
+            this.loadJobs(false); this.loadRecent(true); this.loadOverview(true);
+          }
+        } catch (_) { /* ignore malformed frame */ }
+      };
+      stream.onerror = () => {
+        if (this.jobLogSse === stream) {
+          this.stopJobLogStream();
+          this.loadJobLog(true, jobId);
+        }
+      };
+    } catch (_) {
+      this.jobModal.liveStream = false;
+      this.loadJobLog(false, jobId);
+    }
+  },
+
+  stopJobLogStream() {
+    if (this.jobLogSse) {
+      try { this.jobLogSse.close(); } catch (_) { /* ignore */ }
+      this.jobLogSse = null;
+    }
+    if (this.jobModal) this.jobModal.liveStream = false;
+  },
+
+  async runAllJobDefinitions(dryRun = true) {
+    if (this.pending.definition) return;
+    if (this.configDirty) {
+      this.showToast('Bitte zuerst ungespeicherte Änderungen speichern', 'err');
+      return;
+    }
+    if (!dryRun) {
+      const ok = await this.requestConfirmation(
+        'Alle aktivierten Jobs jetzt produktiv starten? Je nach Job-Modus können dabei Dateien geändert oder gelöscht werden.',
+        { title: 'Alle Jobs starten', confirmLabel: 'Alle Jobs produktiv starten' },
+      );
+      if (!ok) return;
+    }
+    this.pending.definition = true;
+    try {
+      const result = await this.api('POST', '/api/jobs/definitions/run-all', { dry_run: Boolean(dryRun) });
+      if (result && !result.__error) {
+        this.showToast(dryRun ? 'Testlauf für alle Jobs gestartet' : 'Alle Jobs gestartet');
+        this.refreshStatus(true);
+        this.loadJobs(true);
+      }
+    } finally {
+      this.pending.definition = false;
+    }
   },
 
   async loadJobLog(silent = false, requestedJobId = null) {
@@ -599,15 +713,19 @@ export const jobsMethods = {
       && Boolean(job?.config_revision);
   },
 
-  async retryJob(job = this.jobModal.job) {
-    if (!this.canRetryJob(job) || this.pending.retry) return;
+  async retryJob(job = this.jobModal.job, failedOnly = false) {
+    if (this.pending.retry || (failedOnly ? !job?.retry_failed_pairs?.length : !this.canRetryJob(job))) return;
+    const prompt = failedOnly
+      ? `Nur diese fehlgeschlagenen Datenwege als ${job.dry_run ? 'Dry-Run' : 'produktiven Lauf'} starten?\n\n${job.retry_failed_pairs.join('\n')}`
+      : `${job.dry_run ? 'Dry-Run' : 'Produktiven Job'} erneut starten?\n\nDer Server startet nur dieselbe Jobdefinition, wenn sich die Konfiguration seit diesem Lauf nicht geändert hat. Andernfalls wird der Start sicher abgelehnt.`;
     if (!(await this.requestConfirmation(
-      `${job.dry_run ? 'Dry-Run' : 'Produktiven Job'} erneut starten?\n\nDer Server startet nur dieselbe Jobdefinition, wenn sich die Konfiguration seit diesem Lauf nicht geändert hat. Andernfalls wird der Start sicher abgelehnt.`,
+      prompt,
       { title: 'Job erneut starten', confirmLabel: 'Job starten', tone: 'primary' },
     ))) return;
     this.pending.retry = true;
     try {
-      const result = await this.api('POST', `/api/jobs/${job.id}/retry?dry_run=${Boolean(job.dry_run)}`);
+      const url = `/api/jobs/${job.id}/retry?dry_run=${Boolean(job.dry_run)}`;
+      const result = await this.api('POST', failedOnly ? url + '&failed_only=true' : url);
       if (!result?.ok) return;
       this.showToast(`Job #${result.job_id} wurde erneut gestartet`);
       this.closeJob();
@@ -679,7 +797,10 @@ export const jobsMethods = {
   },
 
   canStartPreflightRun() {
-    return this.preflight.kind === 'backup' && Boolean(this.preflight.data?.config_revision) && Boolean(this.preflight.data?.pairs?.length);
+    const state = this.preflight;
+    return state.kind === 'backup' && Boolean(state.jobId)
+      && state.data?.start_blocked_reason === null
+      && Boolean(state.data.config_revision) && Boolean(state.data.pairs?.length);
   },
 
   async startPreflightRun() {
@@ -690,18 +811,20 @@ export const jobsMethods = {
     }
     const names = (state.data?.pairs || []).map((pair) => pair.name).filter(Boolean);
     if (!names.length || this.pending.backup) return;
-    const skipped = this.preflightExcludedCount();
+    const excludePaths = this.preflightExcludes();
+    const skipped = Object.values(excludePaths).reduce((sum, paths) => sum + paths.length, 0);
     if (!(await this.requestConfirmation(
       `Produktiven Lauf für ${names.join(', ')} starten?${skipped ? `\n\n${skipped} abgewählte Pfade werden ausgenommen.` : ''}`,
       { title: 'Produktiven Lauf starten', confirmLabel: 'Produktiv starten' },
     ))) return;
+    if (this.preflight !== state || this.pending.backup) return;
     this.pending.backup = true;
     state.error = '';
     try {
       const result = await this.api(
         'POST',
-        `/api/jobs/backup/run?dry_run=false&pairs=${encodeURIComponent(names.join(','))}`,
-        { exclude_paths: this.preflightExcludes(), expected_revision: state.data.config_revision },
+        `/api/jobs/${encodeURIComponent(state.jobId)}/preflight/run`,
+        { exclude_paths: excludePaths, expected_revision: state.data.config_revision },
         { silent: true, captureError: true },
       );
       if (!result) return;
@@ -750,6 +873,7 @@ export const jobsMethods = {
   },
 
   closeJob() {
+    this.stopJobLogStream();
     if (!this.jobModal.show) return;
     this.jobModal.show = false;
     requestControllers.get('job-detail')?.abort();

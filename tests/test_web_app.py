@@ -146,6 +146,8 @@ def test_login_csrf_config_revision_and_secret_redaction(tmp_path: Path, monkeyp
     with TestClient(main.app, base_url="http://testserver") as client:
         login_page = client.get("/login")
         assert login_page.status_code == 200
+        assert 'href="/static/login.css?v=' in login_page.text
+        assert 'href="/static/glass.css?v=' in login_page.text
         match = re.search(r'name="login_csrf" value="([^"]+)"', login_page.text)
         assert match
 
@@ -191,6 +193,7 @@ def test_login_csrf_config_revision_and_secret_redaction(tmp_path: Path, monkeyp
             "app.js",
             "workspace.js",
             "workspace.css",
+            "glass.css",
             "app-icon-1024.png",
         ):
             assert f"/static/{asset}?v={asset_revision}" in index_page.text
@@ -199,9 +202,21 @@ def test_login_csrf_config_revision_and_secret_redaction(tmp_path: Path, monkeyp
         filter_response = client.get("/api/config/filter-file")
         assert filter_response.status_code == 200
         filter_data = filter_response.json()
-        saved_filter = client.put(
+        unconfirmed_filter = client.put(
             "/api/config/filter-file",
             json={"content": "- *.tmp\n", "revision": filter_data["revision"]},
+            headers={"X-CSRF-Token": client.cookies.get("rclone_sync_csrf")},
+        )
+        assert unconfirmed_filter.status_code == 403
+        assert unconfirmed_filter.json()["detail"]["reauth_required"] is True
+        assert not (tmp_path / "rclone-filters.txt").exists()
+        saved_filter = client.put(
+            "/api/config/filter-file",
+            json={
+                "content": "- *.tmp\n",
+                "revision": filter_data["revision"],
+                "current_password": "very-secure-password",
+            },
             headers={"X-CSRF-Token": client.cookies.get("rclone_sync_csrf")},
         )
         assert saved_filter.status_code == 200
@@ -209,7 +224,11 @@ def test_login_csrf_config_revision_and_secret_redaction(tmp_path: Path, monkeyp
         (tmp_path / "rclone-filters.txt").write_text("- external\n", encoding="utf-8")
         filter_conflict = client.put(
             "/api/config/filter-file",
-            json={"content": "- newer\n", "revision": stale_filter_revision},
+            json={
+                "content": "- newer\n",
+                "revision": stale_filter_revision,
+                "current_password": "very-secure-password",
+            },
             headers={"X-CSRF-Token": client.cookies.get("rclone_sync_csrf")},
         )
         assert filter_conflict.status_code == 409
@@ -291,6 +310,21 @@ def test_request_body_limit_applies_without_content_length(tmp_path: Path, monke
     from app import main
 
     with TestClient(main.app, base_url="http://testserver") as client:
+        assert client.get("/webauthn/native?" + "item=x&" * 80).status_code == 414
+        assert (
+            client.get(
+                "/api/config", headers={"Sec-Fetch-Site": "cross-site"}
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/login",
+                content="item=x&" * 80,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+            ).status_code
+            == 413
+        )
         page = client.get("/login")
         login_token = re.search(r'name="login_csrf" value="([^"]+)"', page.text).group(
             1

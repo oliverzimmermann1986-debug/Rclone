@@ -5,6 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from ..security import normalize_remote_path
+
 
 def is_remote(path: str) -> bool:
     return bool(
@@ -21,9 +23,8 @@ def paths_overlap(a: str, b: str) -> bool:
     if is_remote(a):
 
         def canonical_remote(value: str) -> str:
-            remote, _, raw_path = value.partition(":")
-            path = "/" + raw_path.lstrip("/")
-            return f"{remote.casefold()}:{path.rstrip('/')}"
+            remote, _, path = normalize_remote_path(value).partition(":")
+            return f"{remote.casefold()}:{path}".rstrip("/")
 
         aa, bb = canonical_remote(a), canonical_remote(b)
         return aa == bb or aa.startswith(bb + "/") or bb.startswith(aa + "/")

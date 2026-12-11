@@ -256,7 +256,7 @@ def test_quarantine_follows_endpoint_aliases_and_overlaps(tmp_path, overlap):
     assert finding["blocked"] is True
 
 
-def test_quarantine_does_not_block_unrelated_or_non_destructive_copy(tmp_path):
+def test_quarantine_blocks_copy_on_same_path_but_not_unrelated_path(tmp_path):
     database = Database(tmp_path / "unrelated.db")
     configured = _pair(tmp_path)
     _quarantine(database, configured)
@@ -277,8 +277,8 @@ def test_quarantine_does_not_block_unrelated_or_non_destructive_copy(tmp_path):
             database,
             pair={**configured, "mode": "copy", "allow_delete": False},
             configured_pairs=[configured],
-        )
-        is None
+        )["blocked"]
+        is True
     )
 
 
@@ -318,10 +318,7 @@ def test_quick_quarantine_stops_before_precheck_or_destination_creation(
     assert not Path(configured["local"]).exists()
 
 
-@pytest.mark.parametrize("dry_run,mode", ((True, "sync"), (False, "copy")))
-def test_quick_preview_and_copy_do_not_query_destructive_quarantine(
-    tmp_path, monkeypatch, dry_run, mode
-):
+def test_quick_preview_does_not_query_quarantine(tmp_path, monkeypatch):
     configured = _pair(tmp_path)
 
     def unexpected_database():
@@ -335,12 +332,124 @@ def test_quick_preview_and_copy_do_not_query_destructive_quarantine(
         remote_path=configured["remote"],
         local_path=configured["local"],
         direction="push",
-        mode=mode,
-        dry_run=dry_run,
+        mode="sync",
+        dry_run=True,
         config_snapshot=_quick_config(tmp_path, configured),
     )
     assert result["error"] == "precheck reached"
     assert "quarantined" not in result
+
+
+def test_quick_copy_respects_quarantine_before_precheck(tmp_path, monkeypatch):
+    database = Database(tmp_path / "quick-copy.db")
+    configured = _pair(tmp_path)
+    _quarantine(database, configured)
+    monkeypatch.setattr(rclone_sync, "get_db", lambda: database)
+    monkeypatch.setattr(
+        rclone_sync,
+        "_precheck_pair",
+        lambda _pair: pytest.fail("Quarantined copy must stop before precheck"),
+    )
+    result = rclone_sync.run_quick(
+        remote_path=configured["remote"],
+        local_path=configured["local"],
+        direction="push",
+        mode="copy",
+        config_snapshot=_quick_config(tmp_path, configured),
+    )
+    assert result["quarantined"] is True
+    assert result["skipped"] is True
+
+
+def test_quick_copy_runs_ransomware_preflight_before_destination_creation(
+    tmp_path, monkeypatch
+):
+    database = Database(tmp_path / "quick-ransomware.db")
+    configured = _pair(tmp_path)
+    source = Path(configured["local"])
+    source.mkdir()
+    (source / "victim.locked").write_text("encrypted", encoding="utf-8")
+    monkeypatch.setattr(rclone_sync, "get_db", lambda: database)
+    monkeypatch.setattr(rclone_sync, "_precheck_pair", lambda _pair: (True, "ok"))
+    monkeypatch.setattr(
+        rclone_sync,
+        "_prepare_local_destinations",
+        lambda _pair: pytest.fail(
+            "Ransomware guard must run before destination creation"
+        ),
+    )
+    result = rclone_sync.run_quick(
+        remote_path=configured["remote"],
+        local_path=configured["local"],
+        direction="push",
+        mode="copy",
+        config_snapshot=_quick_config(tmp_path, configured),
+    )
+    assert result["quarantined"] is True
+    assert result["ransomware"]["reason"] == "suspect_extensions"
+
+
+@pytest.mark.parametrize(
+    "backup_dir",
+    ("CLOUD:./Photos/versions/{date}", "cloud:../other/{date}"),
+)
+def test_global_backup_dir_is_rechecked_at_execution(backup_dir):
+    cfg = rclone_sync._SnapshotConfig({"backup": {"backup_dir": backup_dir}})
+    with pytest.raises(ValueError, match="backup_dir"):
+        rclone_sync._backup_dir_args(
+            cfg,
+            {},
+            "copy",
+            "/srv/source",
+            "cloud:/Photos",
+        )
+
+
+def test_pre_hook_changes_are_scanned_before_rclone_spawn(tmp_path, monkeypatch):
+    database = Database(tmp_path / "hook-guard.db")
+    source = tmp_path / "source"
+    source.mkdir()
+    pair = {
+        **_pair(tmp_path),
+        "mode": "copy",
+        "allow_delete": False,
+        "pre_hook": "prepare",
+    }
+    monkeypatch.setattr(rclone_sync, "get_db", lambda: database)
+    monkeypatch.setattr(rclone_sync, "assert_safe_rclone_config", lambda: None)
+    monkeypatch.setattr(rclone_sync, "_precheck_pair", lambda _pair: (True, "ok"))
+    monkeypatch.setattr(rclone_sync, "_prepare_local_destinations", lambda _pair: None)
+    monkeypatch.setattr(rclone_sync, "_capture_local_endpoint_guards", lambda _pair: {})
+    monkeypatch.setattr(
+        rclone_sync.runtime_state, "update_pair", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr("app.notifications.notify", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        rclone_sync,
+        "_build_pair_command",
+        lambda *_a, **_k: (
+            ["rclone", "copy", "--", str(source), pair["remote"]],
+            "copy",
+            "push",
+            "copy",
+        ),
+    )
+
+    def create_suspect_file(*_args, **_kwargs):
+        (source / "victim.locked").write_text("encrypted", encoding="utf-8")
+        return {"ok": True}
+
+    monkeypatch.setattr("app.hooks.run_hook", create_suspect_file)
+    monkeypatch.setattr(
+        rclone_sync,
+        "_run_rclone_command",
+        lambda *_a, **_k: pytest.fail("Ransomware guard must stop rclone"),
+    )
+    result = rclone_sync._sync_mounted_pair(
+        pair, [], tmp_path, False, 30, None, "test-run", {"backup": {}}, None
+    )
+    assert result["quarantined"] is True
+    assert result["ransomware"]["reason"] == "suspect_extensions"
 
 
 def test_quick_rechecks_quarantine_immediately_before_spawn(tmp_path, monkeypatch):
@@ -348,6 +457,15 @@ def test_quick_rechecks_quarantine_immediately_before_spawn(tmp_path, monkeypatc
     configured = _pair(tmp_path)
     monkeypatch.setattr(rclone_sync, "get_db", lambda: database)
     monkeypatch.setattr(rclone_sync, "_precheck_pair", lambda _pair: (True, "ok"))
+    monkeypatch.setattr(
+        "app.ransomware_guard.preflight_ransomware_guard",
+        lambda *_args, **_kwargs: {"blocked": False},
+    )
+    monkeypatch.setattr(
+        protection,
+        "preflight_anomaly_guard",
+        lambda *_args, **_kwargs: {"blocked": False},
+    )
     monkeypatch.setattr(rclone_sync, "_prepare_local_destinations", lambda _pair: None)
     monkeypatch.setattr(rclone_sync, "_capture_local_endpoint_guards", lambda _pair: {})
     monkeypatch.setattr(

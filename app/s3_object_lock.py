@@ -14,7 +14,7 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 
-from .rclone_args import rclone_subprocess_env
+from .rclone_args import rclone_subprocess_env, resolve_rclone_config_path
 
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 CACHE_TTL_SECONDS = 3600
@@ -26,7 +26,9 @@ _LABELS = {
     "unknown": "unbekannt",
 }
 _lock = threading.Lock()
-_cache: tuple[tuple[tuple[str, str], ...], float, dict[str, Any]] | None = None
+_cache: tuple[tuple[tuple[tuple[str, str], ...], str], float, dict[str, Any]] | None = (
+    None
+)
 
 Fetch = Callable[[str, dict[str, str]], tuple[int, str]]
 
@@ -227,6 +229,21 @@ def _targets(cfg: dict[str, Any]) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(found))
 
 
+def _config_fingerprint() -> str | None:
+    """Invalidate the report when a remote's endpoint or credentials change."""
+    path = resolve_rclone_config_path()
+    if path is None:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as stream:
+            while chunk := stream.read(64 * 1024):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
 def _check(conf: dict[str, Any], bucket: str, fetch: Fetch) -> dict[str, Any]:
     access_key = str(conf.get("access_key_id") or "")
     secret_key = str(conf.get("secret_access_key") or "")
@@ -310,19 +327,22 @@ def object_lock_report(
     fetch: Fetch | None = None,
     refresh: bool = False,
 ) -> dict[str, Any]:
-    """Siegel je S3-Bucket der aktiven Datenwege; 1 h Cache je Ziel-Menge."""
+    """Siegel je S3-Bucket; Cache nur bei unveränderter rclone-Konfiguration."""
     global _cache
     targets = _targets(cfg)
+    config_fingerprint = _config_fingerprint()
+    cache_key = (targets, config_fingerprint or "")
     # shortcut: Buckets nacheinander geprüft (je bis 2x10 s); bei vielen Zielen parallelisieren.
     with _lock:
         if (
             not refresh
+            and config_fingerprint is not None
             and _cache
-            and _cache[0] == targets
+            and _cache[0] == cache_key
             and time.time() - _cache[1] < CACHE_TTL_SECONDS
         ):
             return _cache[2]
         report = _build(targets, run, fetch or _fetch)
-        if report["error"] is None:
-            _cache = (targets, time.time(), report)
+        if report["error"] is None and config_fingerprint is not None:
+            _cache = (cache_key, time.time(), report)
         return report

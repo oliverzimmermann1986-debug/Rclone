@@ -10,6 +10,7 @@ from typing import Any, Callable
 
 from .jobs.rclone_sync import _is_remote, _resolve_backup_path
 from .rclone_args import rclone_subprocess_env
+from .rclone_bounded import RcloneOutputTooLarge, bounded_rclone_capture
 from .utils import bounded_number
 
 STAMP_FORMAT = "%Y-%m-%dT%H-%M-%S"
@@ -19,6 +20,7 @@ _DATE_LAST_SEGMENT = re.compile(r"(.*[/:])?\{date\}")
 DEFAULTS = {"enabled": False, "keep_daily": 7, "keep_weekly": 4, "keep_monthly": 12}
 _LIMITS = {"keep_daily": 365, "keep_weekly": 104, "keep_monthly": 120}
 LIST_TIMEOUT = 120
+MAX_LIST_BYTES = 4 * 1024 * 1024
 PURGE_TIMEOUT = 1800
 
 
@@ -121,11 +123,18 @@ def list_versions(
     root: str, *, run: Callable[..., Any] = subprocess.run
 ) -> list[dict[str, Any]]:
     """Nur exakt zeitgestempelte Unterordner; fehlender Root ergibt []."""
-    result = _rclone(
-        ["lsjson", "--dirs-only", "--no-mimetype", "--no-modtime", "--", root],
-        run,
-        LIST_TIMEOUT,
-    )
+    args = ["lsjson", "--dirs-only", "--no-mimetype", "--no-modtime", "--", root]
+    try:
+        if run is subprocess.run:
+            result = bounded_rclone_capture(
+                ["rclone", *args], max_bytes=MAX_LIST_BYTES, timeout=LIST_TIMEOUT
+            )
+        else:
+            result = _rclone(args, run, LIST_TIMEOUT)
+            if len(str(result.stdout or "").encode("utf-8")) > MAX_LIST_BYTES:
+                raise RcloneOutputTooLarge
+    except RcloneOutputTooLarge:
+        raise RuntimeError("Versions-Listing überschreitet das Datenlimit") from None
     if result.returncode:
         error = (result.stderr or result.stdout or "").strip()
         if result.returncode == 3 or "directory not found" in error.lower():

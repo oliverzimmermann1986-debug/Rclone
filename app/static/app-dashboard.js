@@ -60,7 +60,14 @@ export const dashboardMethods = {
       if (!result) return;
       if (!result.__error) {
         this.lockdownSteps = result.manual_steps || [];
-        this.showToast(result.released ? 'Lockdown aufgehoben · Automatik läuft wieder' : 'Es war kein Lockdown aktiv');
+        this.lockdownMounts = result.blocked_mounts || [];
+        if (this.lockdownMounts.length || this.lockdownSteps.length) {
+          this.showToast('Mounts prüfen und Lockdown danach erneut aufheben.', 'warn');
+        } else if (result.released) {
+          this.showToast(result.scheduler?.restored_pause ? 'Lockdown aufgehoben · Wartungsfenster bleibt aktiv' : 'Lockdown aufgehoben');
+        } else {
+          this.showToast('Es war kein Lockdown aktiv');
+        }
         await Promise.all([this.loadLockdown(), this.loadSchedulerState(true)]);
         return;
       }
@@ -398,8 +405,14 @@ export const dashboardMethods = {
     if (!source || !target || source.bytes === null || source.bytes === undefined || target.bytes === null || target.bytes === undefined || !Number.isFinite(Number(source.bytes)) || !Number.isFinite(Number(target.bytes))) return null;
     const sourceBytes = Number(source.bytes);
     const targetBytes = Number(target.bytes);
-    const max = Math.max(sourceBytes, targetBytes, 1);
-    return { source: sourceBytes, target: targetBytes, coverage: Math.min(100, Math.round(targetBytes / Math.max(sourceBytes, 1) * 100)), sourceWidth: sourceBytes / max * 100, targetWidth: targetBytes / max * 100 };
+    return { source: sourceBytes, target: targetBytes, difference: targetBytes - sourceBytes };
+  },
+
+  copySizeComparison(entry) {
+    const sizes = this.copyDelta(entry);
+    if (!sizes) return '';
+    const sign = sizes.difference > 0 ? '+' : (sizes.difference < 0 ? '−' : '');
+    return `Quelle ${this.formatBytes(sizes.source)} · Ziel ${this.formatBytes(sizes.target)} · Differenz ${sign}${this.formatBytes(Math.abs(sizes.difference))}`;
   },
 
   copyPathTitle(value) { return String(value || ''); },
@@ -575,5 +588,36 @@ export const dashboardMethods = {
 
   copyLevelLabel(level) {
     return { ok: 'Ausreichend', warn: 'Prüfen', error: 'Kritisch' }[level] || level;
+  },
+
+  trendValues(field) {
+    const items = this.overview.data?.jobs?.trends || [];
+    return items.map((item) => Number(item?.[field] || 0));
+  },
+
+  sparklinePoints(values, width = 180, height = 34) {
+    if (!Array.isArray(values) || !values.length) return '';
+    const pad = 3;
+    const max = Math.max(...values, 1);
+    const step = values.length > 1 ? (width - pad * 2) / (values.length - 1) : 0;
+    return values.map((val, idx) => {
+      const x = (pad + idx * step).toFixed(1);
+      const ratio = Math.max(0, Math.min(1, Number(val || 0) / max));
+      const y = (height - pad - ratio * (height - pad * 2)).toFixed(1);
+      return `${x},${y}`;
+    }).join(' ');
+  },
+
+  quotaForecastRemotes() {
+    return (this.cloudQuota.data?.remotes || []).filter(
+      (rem) => rem && (rem.days_until_full != null || (rem.total_bytes || 0) > 0),
+    );
+  },
+
+  formatDaysUntilFull(days) {
+    if (days == null || !Number.isFinite(Number(days))) return 'stabil';
+    const num = Number(days);
+    if (num < 1) return '< 1 Tag';
+    return `~${Math.round(num)} Tage`;
   },
 };

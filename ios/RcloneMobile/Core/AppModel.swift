@@ -880,6 +880,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func activateVaultFilesLocation(server: URL) async throws {
+        let session = sessionGeneration
+        let grant = try await withCurrentClient { try await $0.createVaultFilesGrant() }
+        guard isCurrentSession(session) else { throw CancellationError() }
+        try await VaultFilesLocation.activate(
+            server: server,
+            grant: grant,
+            isCurrent: { [weak self] in self?.isCurrentSession(session) ?? false }
+        )
+    }
+
     private func runOperationalAction(
         success: String,
         trackingRestorePairs: Set<String> = [],
@@ -1141,6 +1152,16 @@ final class AppModel: ObservableObject {
         await runOperationalAction(success: "Job wurde erneut gestartet.") { client in
             let previous = try await client.getJob(id: id)
             return try await client.retryJob(id: id, dryRun: previous.isDryRun)
+        }
+    }
+
+    func retryFailedJobPaths(id: Int, expectedPaths: [String]) async -> Bool {
+        await runOperationalAction(success: "Fehlgeschlagene Datenwege wurden erneut gestartet.") { client in
+            let previous = try await client.getJob(id: id)
+            guard !expectedPaths.isEmpty, previous.retryFailedPairs == expectedPaths else {
+                throw APIError.serverFeatureUnavailable(feature: "Teilwiederholung für diesen Lauf")
+            }
+            return try await client.retryFailedJobPaths(id: id, dryRun: previous.isDryRun)
         }
     }
 
@@ -1486,6 +1507,21 @@ final class AppModel: ObservableObject {
         return try await client.getWebAuthnCredentials().credentials
     }
 
+    func activeDeviceSessions() async throws -> DeviceSessionsResponse {
+        guard let client else { throw APIError.unauthenticated }
+        return try await client.getSessions()
+    }
+
+    func revokeDeviceSession(sid: String) async throws -> SessionRevokeResponse {
+        guard let client else { throw APIError.unauthenticated }
+        return try await client.revokeSession(sid: sid)
+    }
+
+    func revokeOtherDeviceSessions() async throws -> SessionRevokeOthersResponse {
+        guard let client else { throw APIError.unauthenticated }
+        return try await client.revokeOtherSessions()
+    }
+
     func registerWebAuthnCredential(method: String, label: String, currentPassword: String) async throws {
         guard phase == .signedIn, let client else { throw APIError.unauthenticated }
         let generation = sessionGeneration
@@ -1772,6 +1808,7 @@ final class AppModel: ObservableObject {
 
     private func clearSessionState() {
         serverOverview.reset()
+        VaultFilesLocation.clearDeviceAccess()
         pushServerBinding = nil
         ProtectionWidgetSnapshot.clear()
         liveActivityCoordinator.endAll()
@@ -1841,6 +1878,7 @@ private extension StorageOverview {
             guard let old = oldPairs[pair.name] else { return pair }
             return StoragePair(
                 name: pair.name,
+                enabled: pair.enabled,
                 local: pair.local,
                 remote: pair.remote,
                 direction: pair.direction,

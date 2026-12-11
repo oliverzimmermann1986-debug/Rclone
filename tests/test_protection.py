@@ -33,7 +33,7 @@ def _pair() -> dict[str, object]:
     }
 
 
-def test_anomaly_evaluation_fails_closed_only_with_reliable_baseline():
+def test_anomaly_evaluation_blocks_when_measurement_fails():
     settings = {
         "min_baseline_files": 100,
         "file_drop_percent": 35,
@@ -61,7 +61,7 @@ def test_anomaly_evaluation_fails_closed_only_with_reliable_baseline():
             {"ok": False, "error": "timeout"},
             settings,
         )["blocked"]
-        is False
+        is True
     )
 
 
@@ -99,9 +99,9 @@ def test_anomaly_quarantine_persists_until_acknowledged(tmp_path: Path, monkeypa
     assert acknowledge_quarantine(database, pair) is False
 
 
-def test_non_destructive_copy_skips_measurement(tmp_path: Path, monkeypatch):
+def test_pull_copy_skips_anomaly_measurement(tmp_path: Path, monkeypatch):
     database = Database(tmp_path / "copy.db")
-    pair = {**_pair(), "mode": "copy", "allow_delete": False}
+    pair = {**_pair(), "direction": "pull", "mode": "copy", "allow_delete": False}
     monkeypatch.setattr(
         "app.protection.measure_path",
         lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError()),
@@ -112,6 +112,21 @@ def test_non_destructive_copy_skips_measurement(tmp_path: Path, monkeypatch):
         ]
         is False
     )
+
+
+def test_push_copy_blocks_failed_measurement(tmp_path: Path, monkeypatch):
+    database = Database(tmp_path / "push-copy.db")
+    pair = {**_pair(), "mode": "copy", "allow_delete": False}
+    monkeypatch.setattr(
+        "app.protection.measure_path",
+        lambda *_args, **_kwargs: {"ok": False, "error": "timeout"},
+    )
+    finding = preflight_anomaly_guard(
+        database, pair=pair, backup={}, source=pair["local"]
+    )
+    assert finding["blocked"] is True
+    assert finding["reason"] == "measurement_failed"
+    assert protection.active_quarantine(database, pair=pair) is not None
 
 
 def test_quarantine_keeps_endpoint_binding_after_concurrent_pair_removal(

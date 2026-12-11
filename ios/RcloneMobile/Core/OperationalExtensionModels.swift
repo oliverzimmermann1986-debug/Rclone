@@ -27,12 +27,19 @@ struct LockdownActivationResponse: Decodable, Equatable {
 }
 
 struct LockdownReleaseResponse: Decodable, Equatable {
+    struct BlockedMount: Decodable, Equatable {
+        let mountpoint: String
+        let reason: String
+    }
+
     let released: Bool
     let manualSteps: [String]
+    var blockedMounts: [BlockedMount]? = nil
 
     enum CodingKeys: String, CodingKey {
         case released
         case manualSteps = "manual_steps"
+        case blockedMounts = "blocked_mounts"
     }
 }
 

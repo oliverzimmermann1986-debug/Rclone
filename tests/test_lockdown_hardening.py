@@ -85,13 +85,25 @@ def test_middleware_leaves_reads_alone(client):
     assert client.http.get("/api/x").status_code == 404
 
 
-def test_middleware_treats_unreadable_state_as_unlocked(client, monkeypatch, caplog):
+def test_middleware_treats_unreadable_state_as_locked(client, monkeypatch, caplog):
     def broken():
         raise OSError("DB fehlt")
 
     monkeypatch.setattr(client.main, "is_locked_down", broken)
-    assert client.http.post("/api/x", json={}).status_code != 423
+    assert client.http.post("/api/x", json={}).status_code == 423
     assert "Lockdown-Status nicht lesbar" in caplog.text
+
+
+def test_corrupt_persisted_lockdown_state_cannot_look_unlocked(tmp_path):
+    database = Database(tmp_path / "app.db")
+    database.runtime_set("lockdown", {"active": True})
+    with database.conn() as connection:
+        connection.execute(
+            "UPDATE runtime_settings SET value_json = '{' WHERE key = 'lockdown'"
+        )
+
+    with pytest.raises(ValueError):
+        lockdown.is_locked_down(database)
 
 
 # --- F03: Prüfung unter dem Lock --------------------------------------------

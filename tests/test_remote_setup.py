@@ -1,4 +1,5 @@
 import base64
+import io
 import json
 import os
 import shlex
@@ -165,17 +166,123 @@ def test_csrf_and_auth_required(client, fake_rclone):
     assert client.get("/api/remotes/providers").status_code == 401
 
 
-def test_errors_do_not_echo_credentials(monkeypatch):
-    monkeypatch.setattr(
-        remotes.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(
-            a, 1, "token-canary", "password-canary"
-        ),
+def test_errors_do_not_echo_credentials():
+    error = remotes._setup_failure(
+        subprocess.CompletedProcess([], 1, "token-canary", "password-canary"),
+        {"pass": "password-canary"},
     )
-    with pytest.raises(HTTPException) as error:
-        remotes._rc("config/create", {"pass": "password-canary"})
-    assert "canary" not in str(error.value)
+    assert "canary" not in str(error)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="rclone RC uses a Unix socket")
+def test_rc_secret_is_sent_in_private_request_body_not_process_arguments(monkeypatch):
+    commands = []
+    requests = []
+
+    class FakeProcess:
+        def __init__(self, command, **_kwargs):
+            commands.append(command)
+            self.returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = 0
+
+        def kill(self):
+            self.returncode = -9
+
+        def wait(self, timeout):
+            return self.returncode
+
+    class FakeResponse:
+        status = 200
+
+        def read(self, _size):
+            return b"{}"
+
+    class FakeConnection:
+        def __init__(self, _path):
+            pass
+
+        def request(self, method, path, body, headers):
+            requests.append((method, path, body, headers))
+
+        def getresponse(self):
+            return FakeResponse()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(remotes.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(remotes, "_wait_for_rc_socket", lambda _process, _path: None)
+    monkeypatch.setattr(remotes, "_UnixRCConnection", FakeConnection)
+    assert remotes._run("config/create", {"password": "secret-canary"}) == {}
+    assert commands and "secret-canary" not in repr(commands)
+    assert requests[0][1] == "/config/create"
+    assert json.loads(requests[0][2]) == {"password": "secret-canary"}
+
+
+def test_authorize_helper_extracts_oauth_options_without_argument_secrets():
+    encoded = (
+        base64.b64encode(
+            json.dumps(
+                {
+                    "client_id": "fixture.apps.googleusercontent.com",
+                    "client_secret": "secret-canary",
+                    "scope": "drive",
+                }
+            ).encode()
+        )
+        .decode()
+        .rstrip("=")
+    )
+    assert remotes._authorize_backend_options(
+        f'rclone authorize "drive" "{encoded}"'
+    ) == (
+        "drive",
+        {
+            "client_id": "fixture.apps.googleusercontent.com",
+            "client_secret": "secret-canary",
+            "scope": "drive",
+        },
+    )
+    assert remotes._authorize_backend_options(
+        'rclone authorize "drive" "client-id" "secret-canary"'
+    ) == ("drive", {"client_id": "client-id", "client_secret": "secret-canary"})
+    assert (
+        remotes._authorize_backend_options('rclone authorize "local" "secret-canary"')
+        is None
+    )
+
+
+def test_authorize_helper_keeps_client_secret_out_of_argv(tmp_path, monkeypatch):
+    launched = []
+
+    class FakeProcess:
+        stdout = io.StringIO("")
+
+        def poll(self):
+            return 0
+
+    def fake_popen(command, **kwargs):
+        launched.append((command, kwargs["env"]))
+        return FakeProcess()
+
+    monkeypatch.setattr(remotes.shutil, "which", lambda _name: "rclone")
+    monkeypatch.setattr(remotes.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(remotes, "_setups", {})
+    setup = remotes.Setup(
+        owner="admin", name="cloud", provider="drive", directory=tmp_path
+    )
+    remotes._start_browser_auth_helper(
+        setup, 'rclone authorize "drive" "client-id" "secret-canary"'
+    )
+    command, env = launched[0]
+    assert command == ["rclone", "authorize", "drive", "--auth-no-open-browser"]
+    assert "secret-canary" not in repr(command)
+    assert env["RCLONE_DRIVE_CLIENT_SECRET"] == "secret-canary"
 
 
 def test_rclone_error_can_be_answered_again(client, fake_rclone, monkeypatch):
@@ -581,22 +688,19 @@ def test_icloud_reconnect_replaces_existing_section_and_blocks_other_types(
     assert "EXPIRED" not in content
 
 
-def test_apple_wrong_password_returns_helpful_400_without_credential_leak(monkeypatch):
-    monkeypatch.setattr(
-        remotes.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(
-            a,
+def test_apple_wrong_password_returns_helpful_400_without_credential_leak():
+    err = remotes._setup_failure(
+        subprocess.CompletedProcess(
+            [],
             1,
             '{"error":"authSRPComplete: sign in failed: incorrect username or password secret-canary"}',
             "notice secret-canary",
         ),
+        {"password": "secret-canary"},
     )
-    with pytest.raises(HTTPException) as err:
-        remotes._rc("config/create", {"password": "secret-canary"})
-    assert err.value.status_code == 400
-    assert "reguläre Apple-Account-Passwort" in str(err.value.detail)
-    assert "secret-canary" not in str(err.value.detail)
+    assert err.status_code == 400
+    assert "reguläre Apple-Account-Passwort" in str(err.detail)
+    assert "secret-canary" not in str(err.detail)
 
 
 @pytest.mark.parametrize(
@@ -645,7 +749,7 @@ def test_apple_wrong_password_returns_helpful_400_without_credential_leak(monkey
     ],
 )
 def test_remote_setup_failure_explains_category_without_echoing_upstream_secrets(
-    monkeypatch, caplog, upstream_error, provider, expected
+    caplog, upstream_error, provider, expected
 ):
     canaries = [
         "password-private-canary",
@@ -666,22 +770,19 @@ def test_remote_setup_failure_explains_category_without_echoing_upstream_secrets
             },
         }
     )
-    monkeypatch.setattr(
-        remotes.subprocess,
-        "run",
-        lambda *a, **kw: subprocess.CompletedProcess(
-            a, 5, diagnostic, "Sensitive response: " + " ".join(canaries)
-        ),
-    )
     payload = {"type": provider} if provider else {"name": "private-account"}
     with caplog.at_level("WARNING", logger=remotes.__name__):
-        with pytest.raises(HTTPException) as caught:
-            remotes._rc("config/update", payload)
-    assert caught.value.status_code == 502
-    assert expected in caught.value.detail
+        caught = remotes._setup_failure(
+            subprocess.CompletedProcess(
+                [], 5, diagnostic, "Sensitive response: " + " ".join(canaries)
+            ),
+            payload,
+        )
+    assert caught.status_code == 502
+    assert expected in caught.detail
     assert "Remote setup failed:" in caplog.text
     for secret in canaries:
-        assert secret not in caught.value.detail
+        assert secret not in caught.detail
         assert secret not in caplog.text
     assert "idmsa.apple.com" not in caplog.text
     assert "Sensitive response" not in caplog.text

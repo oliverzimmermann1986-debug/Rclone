@@ -143,6 +143,7 @@ protocol APIClientProtocol: AnyObject {
     func runRestoreTest(pair: String?) async throws -> ActionResponse
     func browseLocal(path: String) async throws -> BrowseResponse
     func browseRemote(path: String) async throws -> BrowseResponse
+    func searchBrowse(path: String, query: String, isRemote: Bool) async throws -> BrowseResponse
     func createDirectory(kind: String, parent: String, name: String) async throws -> CreateDirectoryResponse
     func getAuditEvents(limit: Int) async throws -> AuditResponse
     func getMaintenanceLogs(limit: Int) async throws -> MaintenanceLogsResponse
@@ -162,11 +163,13 @@ protocol APIClientProtocol: AnyObject {
     func getJobLog(id: Int) async throws -> JobLogResponse
     func downloadJobLog(id: Int) async throws -> URL
     func retryJob(id: Int, dryRun: Bool) async throws -> ActionResponse
+    func retryFailedJobPaths(id: Int, dryRun: Bool) async throws -> ActionResponse
     func getDoctor() async throws -> DoctorResponse
     func getProgress() async throws -> BackupProgress
     func getPBSStatus() async throws -> PBSStatus
     func runBackup(pair: String?, dryRun: Bool) async throws -> ActionResponse
     func cancelBackup() async throws -> ActionResponse
+    func startCloudTransfer(source: String, destination: String) async throws -> ActionResponse
     func runPBS(target: String?) async throws -> ActionResponse
     func cancelPBS() async throws -> ActionResponse
     func pauseScheduler(minutes: Int) async throws -> SchedulerControl
@@ -197,6 +200,7 @@ protocol APIClientProtocol: AnyObject {
     func getVaultUpload(uploadID: String) async throws -> VaultUploadStatus
     func getVaultLibrary(identity: String?) async throws -> VaultLibraryResponse
     func downloadVaultItem(id: String, filename: String) async throws -> URL
+    func createVaultFilesGrant() async throws -> VaultFilesGrant
     func getLockdownStatus() async throws -> LockdownStatusResponse
     func activateLockdown(password: String, reason: String) async throws -> LockdownActivationResponse
     func releaseLockdown(password: String) async throws -> LockdownReleaseResponse
@@ -223,6 +227,9 @@ protocol APIClientProtocol: AnyObject {
     func getBandwidthHeatmap(days: Int) async throws -> BandwidthHeatmapResponse
     func getBandwidthSuggestions() async throws -> BandwidthSuggestionsResponse
     func streamProgress(onUpdate: @escaping (BackupProgress) async -> Void) async throws
+    func getSessions() async throws -> DeviceSessionsResponse
+    func revokeSession(sid: String) async throws -> SessionRevokeResponse
+    func revokeOtherSessions() async throws -> SessionRevokeOthersResponse
     func logout() async throws -> LogoutResult
     func clearLocalSession()
     func setSessionPersistence(_ enabled: Bool)
@@ -230,6 +237,15 @@ protocol APIClientProtocol: AnyObject {
 }
 
 extension APIClientProtocol {
+    func searchBrowse(path: String, query: String, isRemote: Bool) async throws -> BrowseResponse {
+        if isRemote { return try await browseRemote(path: path) }
+        return try await browseLocal(path: path)
+    }
+
+    func retryFailedJobPaths(id: Int, dryRun: Bool) async throws -> ActionResponse {
+        throw APIError.serverFeatureUnavailable(feature: "Fehlgeschlagene Datenwege wiederholen")
+    }
+
     func getLockdownStatus() async throws -> LockdownStatusResponse { LockdownStatusResponse(active: false) }
     func activateLockdown(password: String, reason: String) async throws -> LockdownActivationResponse { throw APIError.serverFeatureUnavailable(feature: "Notfall-Lockdown") }
     func releaseLockdown(password: String) async throws -> LockdownReleaseResponse { throw APIError.serverFeatureUnavailable(feature: "Notfall-Lockdown") }
@@ -256,6 +272,9 @@ extension APIClientProtocol {
     func getBandwidthHeatmap(days: Int) async throws -> BandwidthHeatmapResponse { throw APIError.serverFeatureUnavailable(feature: "Bandbreiten-Heatmap") }
     func getBandwidthSuggestions() async throws -> BandwidthSuggestionsResponse { throw APIError.serverFeatureUnavailable(feature: "Zeitfenster-Vorschläge") }
     func streamProgress(onUpdate: @escaping (BackupProgress) async -> Void) async throws { throw APIError.serverFeatureUnavailable(feature: "Live-Fortschrittsstream") }
+    func getSessions() async throws -> DeviceSessionsResponse { throw APIError.serverFeatureUnavailable(feature: "Gerätesitzungen") }
+    func revokeSession(sid: String) async throws -> SessionRevokeResponse { throw APIError.serverFeatureUnavailable(feature: "Gerätesitzungen") }
+    func revokeOtherSessions() async throws -> SessionRevokeOthersResponse { throw APIError.serverFeatureUnavailable(feature: "Gerätesitzungen") }
     func getRecoveryStaging() async throws -> RecoveryStagingResponse { throw APIError.serverFeatureUnavailable(feature: "Recovery-Staging") }
     func downloadRecoveryStagingArchive(recoveryID: String) async throws -> URL { throw APIError.serverFeatureUnavailable(feature: "Recovery-Staging") }
     func removeRecoveryStaging(id: String, currentPassword: String) async throws -> ActionResponse { throw APIError.invalidResponse }
@@ -333,6 +352,8 @@ extension APIClientProtocol {
     func getVaultUpload(uploadID: String) async throws -> VaultUploadStatus { throw APIError.invalidResponse }
     func getVaultLibrary(identity: String?) async throws -> VaultLibraryResponse { throw APIError.invalidResponse }
     func downloadVaultItem(id: String, filename: String) async throws -> URL { throw APIError.invalidResponse }
+    func createVaultFilesGrant() async throws -> VaultFilesGrant { throw APIError.serverFeatureUnavailable(feature: "Dateien-App") }
+    func startCloudTransfer(source: String, destination: String) async throws -> ActionResponse { throw APIError.serverFeatureUnavailable(feature: "Cloud-Umzug") }
 }
 
 struct NativeLoginChallenge: Decodable, Equatable {
@@ -918,6 +939,14 @@ final class APIClient: APIClientProtocol {
         )
     }
 
+    func createVaultFilesGrant() async throws -> VaultFilesGrant {
+        do {
+            return try await post("/api/vault-files/grant")
+        } catch APIError.server(status: 404, message: _) {
+            throw APIError.serverFeatureUnavailable(feature: "Dateien-App")
+        }
+    }
+
     func getJobDefinitions() async throws -> [JobDefinition] {
         try await get("/api/jobs/definitions")
     }
@@ -1016,6 +1045,14 @@ final class APIClient: APIClientProtocol {
 
     func browseRemote(path: String = "") async throws -> BrowseResponse {
         try await get("/api/browse/rclone?path=\(Self.queryEncode(path))")
+    }
+
+    func searchBrowse(path: String, query: String, isRemote: Bool) async throws -> BrowseResponse {
+        let endpoint = isRemote ? "rclone" : "local"
+        return try await get(
+            "/api/browse/\(endpoint)?path=\(Self.queryEncode(path))&q=\(Self.queryEncode(query))",
+            timeout: 65
+        )
     }
 
     func createDirectory(kind: String, parent: String, name: String) async throws -> CreateDirectoryResponse {
@@ -1243,6 +1280,10 @@ final class APIClient: APIClientProtocol {
         try await post("/api/jobs/\(id)/retry?dry_run=\(dryRun)")
     }
 
+    func retryFailedJobPaths(id: Int, dryRun: Bool) async throws -> ActionResponse {
+        try await post("/api/jobs/\(id)/retry?dry_run=\(dryRun)&failed_only=true")
+    }
+
     func getDoctor() async throws -> DoctorResponse {
         try await get("/api/diagnostics/doctor")
     }
@@ -1289,6 +1330,10 @@ final class APIClient: APIClientProtocol {
         return try await post("/api/jobs/backup/run?dry_run=\(dryRun)")
     }
 
+    func startCloudTransfer(source: String, destination: String) async throws -> ActionResponse {
+        try await post("/api/cloud-transfer", body: ["source": source, "destination": destination])
+    }
+
     func cancelBackup() async throws -> ActionResponse {
         try await post("/api/jobs/backup/cancel")
     }
@@ -1307,6 +1352,25 @@ final class APIClient: APIClientProtocol {
 
     func resumeScheduler() async throws -> SchedulerControl {
         try await post("/api/jobs/scheduler/resume")
+    }
+
+    func getSessions() async throws -> DeviceSessionsResponse {
+        try await get("/api/sessions")
+    }
+
+    func revokeSession(sid: String) async throws -> SessionRevokeResponse {
+        var request = URLRequest(url: try url(for: "/api/sessions/\(sid)"))
+        request.httpMethod = "DELETE"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue(origin, forHTTPHeaderField: "Origin")
+        try addCSRF(to: &request)
+        let (data, response) = try await performDataRequest(request)
+        try validate(response, data: data, allowed: 200..<300)
+        return try decoder.decode(SessionRevokeResponse.self, from: data)
+    }
+
+    func revokeOtherSessions() async throws -> SessionRevokeOthersResponse {
+        try await post("/api/sessions/revoke-others")
     }
 
     func logout() async throws -> LogoutResult {

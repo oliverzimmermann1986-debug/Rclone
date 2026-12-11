@@ -88,6 +88,69 @@ def test_recovery_pass_redacts_paths_by_default(monkeypatch, tmp_path: Path):
     assert with_paths["data_paths"][0]["source"] == "/secret/photos"
 
 
+def test_weekly_report_counts_two_adjacent_periods_and_excludes_raw_errors(
+    monkeypatch, tmp_path: Path
+):
+    database = Database(tmp_path / "weekly.db")
+    now = 1_800_000_000.0
+    day = 86400
+    older = database.job_start("backup")
+    latest = database.job_start("restoretest")
+    database.job_finish(older, "error")
+    database.job_finish(latest, "ok")
+    with database.conn() as connection:
+        connection.executemany(
+            "UPDATE jobs SET started_at=? WHERE id=?",
+            [(now - 7 * day - 1, older), (now - 7 * day, latest)],
+        )
+    monkeypatch.setattr(api_recovery.time, "time", lambda: now)
+    monkeypatch.setattr(api_recovery, "get_db", lambda: database)
+    monkeypatch.setattr(api_recovery, "get_config", lambda: _Config({}))
+    monkeypatch.setattr(
+        api_recovery.api_diagnostics,
+        "overview",
+        lambda: {
+            "pairs": {
+                "health": [
+                    {
+                        "name": "Dokumente",
+                        "overdue": True,
+                        "job_id": older,
+                        "error": "/private/provider-error",
+                    }
+                ],
+            }
+        },
+    )
+    monkeypatch.setattr(
+        api_recovery.api_storage,
+        "overview",
+        lambda **_: {
+            "pairs": [
+                {
+                    "name": "Dokumente",
+                    "source": "/private/source",
+                    "restore_evidence": {"valid": True, "valid_until": now + day},
+                }
+            ]
+        },
+    )
+
+    report = api_recovery.build_weekly_report()
+
+    assert report["current"]["by_kind"] == {"restoretest": 1}
+    assert report["previous"]["by_status"] == {"error": 1}
+    assert report["overdue"] == [{"name": "Dokumente", "last_success": None}]
+    assert report["incidents"] == [
+        {"name": "Dokumente", "job_id": older, "type": "backup"}
+    ]
+    assert report["expiring"] == [{"name": "Dokumente", "valid_until": now + day}]
+    exported = api_recovery.export_weekly_report()
+    assert exported.headers["Cache-Control"] == "no-store"
+    assert json.loads(exported.body) == report
+    assert b"/private" not in exported.body
+
+
 def test_selection_rejects_traversal_and_deduplicates():
     assert selective_restore.normalize_selection(["docs/a.pdf", "docs/a.pdf"]) == [
         "docs/a.pdf"

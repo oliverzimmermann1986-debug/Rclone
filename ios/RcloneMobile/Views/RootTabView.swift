@@ -89,13 +89,16 @@ private struct AdministrationView: View {
                     NavigationLink("Datenwege", value: "paths")
                     NavigationLink("Jobs & Zeitpläne", value: "jobs")
                     NavigationLink("Clouds", value: "clouds")
+                    NavigationLink("Cloud-Umzug", value: "cloud-transfer")
                     NavigationLink("Läufe & Protokolle", value: "runs")
                 }
+                .sicherpfadGlassListRow()
                 Section("Server") {
                     NavigationLink("Alle Server", value: "servers")
                     NavigationLink("System & Wartung", value: "system")
                     Button("Konto & Anmeldung") { showingSettings = true }
                 }
+                .sicherpfadGlassListRow()
             }
             .sicherpfadGlassScreen()
             .navigationTitle("Mehr")
@@ -113,6 +116,7 @@ private struct AdministrationView: View {
         case "paths": DataPathsScreen(showingSettings: $showingSettings)
         case "jobs": JobsScreen(showingSettings: $showingSettings)
         case "clouds": CloudsScreen(showingSettings: $showingSettings)
+        case "cloud-transfer": CloudTransferView()
         case "system": SystemView(showingSettings: $showingSettings)
         case "servers": ServerOverviewView()
         default: RunsScreen(showingSettings: $showingSettings)
@@ -147,6 +151,7 @@ struct SettingsView: View {
                         LabeledContent("Server-Version", value: version)
                     }
                 }
+                .sicherpfadGlassListRow()
                 if !model.savedServerProfiles.isEmpty {
                     Section {
                         ForEach(model.savedServerProfiles) { profile in
@@ -171,6 +176,7 @@ struct SettingsView: View {
                     } footer: {
                         Text("Profile enthalten Adresse und Benutzername, niemals Passwörter. Auf Wunsch liegt die Sitzung geschützt im Geräteschlüsselbund. Entfernen beendet ihre Speicherung. Serverwechsel erfolgt auf der Anmeldeseite.")
                     }
+                    .sicherpfadGlassListRow()
                 }
                 if !model.isDemoMode {
                     Section("Sicherheit") {
@@ -178,11 +184,13 @@ struct SettingsView: View {
                             Label("Passkeys & Sicherheitsschlüssel", systemImage: "person.badge.key")
                         }
                     }
+                    .sicherpfadGlassListRow()
                 }
                 Section("App") {
                     LabeledContent("App-Version", value: appVersion)
                     LabeledContent("TestFlight-Build", value: appBuild)
                 }
+                .sicherpfadGlassListRow()
                 Section {
                     Button(model.isDemoMode ? "Vorschau beenden" : "Abmelden", role: model.isDemoMode ? nil : .destructive) {
                         if model.isDemoMode {
@@ -196,6 +204,7 @@ struct SettingsView: View {
                         ? "Die Vorschau enthält keine echten Server- oder Dateidaten."
                         : "Die Abmeldung beendet aus Sicherheitsgründen alle aktiven Administrationssitzungen.")
                 }
+                .sicherpfadGlassListRow()
             }
             .sicherpfadGlassScreen()
             .navigationTitle("Konto")

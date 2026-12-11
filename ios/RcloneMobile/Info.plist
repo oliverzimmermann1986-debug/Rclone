@@ -43,6 +43,8 @@
         <key>UIColorName</key>
         <string>LaunchBackground</string>
     </dict>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Sicherpfad liest das von dir gewählte Fotoalbum, um Fotos und Videos auf deinem Sicherungsserver zu sichern.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>Sicherpfad verbindet sich mit deinem selbst gehosteten Sicherungsserver im lokalen Netzwerk.</string>
     <key>NSAppTransportSecurity</key>

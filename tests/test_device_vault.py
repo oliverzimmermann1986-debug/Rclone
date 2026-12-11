@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 import subprocess
 import threading
@@ -320,8 +321,8 @@ def test_local_mount_guard_is_checked_before_creating_a_vault_record(tmp_path):
 
 def test_remote_copy_failure_does_not_start_download(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(
-        device_vault.subprocess,
-        "run",
+        device_vault,
+        "bounded_rclone_capture",
         lambda *_args, **_kwargs: subprocess.CompletedProcess([], 1, "", "disk full"),
     )
 
@@ -333,6 +334,37 @@ def test_remote_copy_failure_does_not_start_download(tmp_path: Path, monkeypatch
         device_vault._copy_and_verify_remote(
             tmp_path / "blob", "cloud:/file", "a" * 64, timeout=1
         )
+
+
+def test_hash_stream_rejects_remote_data_beyond_expected_size():
+    with pytest.raises(RuntimeError, match="Dateigröße"):
+        device_vault._hash_stream(io.BytesIO(b"abcdef"), max_bytes=5)
+
+
+def test_verified_blob_cache_invalidates_when_file_changes(tmp_path, monkeypatch):
+    blob = tmp_path / "blob"
+    blob.write_bytes(b"safe")
+    digest = hashlib.sha256(b"safe").hexdigest()
+    signature = device_vault._blob_signature(blob.stat())
+    reads = []
+    original = device_vault._hash_file
+
+    def counted(path):
+        reads.append(path)
+        return original(path)
+
+    monkeypatch.setattr(device_vault, "_hash_file", counted)
+    assert device_vault._verified_blob_at_signature(str(blob), digest, signature)
+    assert device_vault._verified_blob_at_signature(str(blob), digest, signature)
+    assert len(reads) == 1
+
+    blob.write_bytes(b"evil")
+    modified = blob.stat()
+    os.utime(blob, ns=(modified.st_atime_ns, modified.st_mtime_ns + 1_000_000))
+    assert not device_vault._verified_blob_at_signature(
+        str(blob), digest, device_vault._blob_signature(blob.stat())
+    )
+    assert len(reads) == 2
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Anchored directory I/O requires POSIX")

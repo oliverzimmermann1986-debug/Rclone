@@ -174,7 +174,10 @@ CFG = {
 }
 
 
-def test_report_cache_and_refresh():
+def test_report_cache_and_refresh(tmp_path, monkeypatch):
+    config_path = tmp_path / "rclone.conf"
+    config_path.write_text("[aws]\ntype = s3\n", encoding="utf-8")
+    monkeypatch.setattr(s3, "resolve_rclone_config_path", lambda: config_path)
     calls = []
 
     def fetch(url, headers):
@@ -200,8 +203,11 @@ def test_report_cache_and_refresh():
 
     assert object_lock_report(CFG, run=run, fetch=fetch) is report
     assert len(calls) == 2
-    assert object_lock_report(CFG, run=run, fetch=fetch, refresh=True) is not report
+    config_path.write_text("[aws]\ntype = s3\nendpoint = changed\n", encoding="utf-8")
+    assert object_lock_report(CFG, run=run, fetch=fetch) is not report
     assert len(calls) == 4
+    assert object_lock_report(CFG, run=run, fetch=fetch, refresh=True) is not report
+    assert len(calls) == 6
 
 
 def test_report_custom_endpoint_and_network_error():

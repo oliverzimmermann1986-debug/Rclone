@@ -34,7 +34,9 @@ def bounded_walk(
                         )
                     try:
                         is_directory = entry.is_dir()
-                    except OSError:
+                    except OSError as exc:
+                        if onerror is not None:
+                            onerror(exc)
                         is_directory = False
                     (directories if is_directory else filenames).append(entry.name)
         except OSError as exc:

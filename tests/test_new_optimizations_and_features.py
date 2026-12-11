@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from pathlib import Path
 
@@ -37,6 +38,40 @@ def test_audit_hash_chain_verifies_and_detects_tampering(tmp_path: Path):
     tampered = db.audit_verify_chain()
     assert tampered["ok"] is False
     assert tampered["broken_at_id"] == 2
+
+
+def test_audit_hash_chain_rejects_a_cleared_hash(tmp_path: Path):
+    db = Database(tmp_path / "state.db")
+    for index in range(11):
+        db.audit_add("config_saved", details={"index": index})
+
+    with db.conn() as conn:
+        conn.execute("UPDATE audit_events SET entry_hash = '' WHERE id = 2")
+
+    # The bounded verification window begins at the altered row.
+    status = db.audit_verify_chain(limit=10)
+    assert status["ok"] is False
+    assert status["broken_at_id"] == 2
+
+
+def test_audit_hash_chain_accepts_only_a_legacy_prefix(tmp_path: Path):
+    db = Database(tmp_path / "state.db")
+    with db.conn() as conn:
+        conn.execute(
+            "INSERT INTO audit_events(event_type, actor, created_at, details_json) "
+            "VALUES ('legacy', 'system', 1.0, '{}')"
+        )
+    db.audit_add("current")
+
+    status = db.audit_verify_chain()
+    assert status["ok"] is True
+    assert status["legacy_unhashed"] == 1
+
+    with db.conn() as conn:
+        conn.execute("UPDATE audit_events SET entry_hash = '' WHERE id = 2")
+    status = db.audit_verify_chain()
+    assert status["ok"] is False
+    assert status["broken_at_id"] == 2
 
 
 def test_readonly_sqlite_connection_and_single_query_stats(tmp_path: Path):
@@ -136,15 +171,18 @@ def test_encrypted_bootstrap_export_and_cli_restore(
 
     restore_target = tmp_path / "restored-config.yaml"
     monkeypatch.setenv("RCLONE_SYNC_CONFIG", str(restore_target))
-    rc = cli.main(
-        [
-            "bootstrap-restore",
-            str(latest_path),
-            "--passphrase",
-            secret_key,
-            "--yes",
-        ]
-    )
+    with (tmp_path / "input").open("w+b") as input_file:
+        input_file.write((secret_key + "\n").encode("utf-8"))
+        input_file.seek(0)
+        rc = cli.main(
+            [
+                "bootstrap-restore",
+                str(latest_path),
+                "--passphrase-fd",
+                str(input_file.fileno()),
+                "--yes",
+            ]
+        )
     assert rc == 0
     assert restore_target.is_file()
 
@@ -229,7 +267,9 @@ def test_webauthn_stepup_token_single_use(
     assert auth.consume_webauthn_reauth_token(req, "admin", token) is None
 
 
-def test_incremental_ransomware_scan_and_canary_nofollow(tmp_path: Path):
+def test_ransomware_scan_with_restored_directory_mtime_and_canary_nofollow(
+    tmp_path: Path,
+):
     src = tmp_path / "source"
     src.mkdir()
     for idx in range(35):
@@ -246,11 +286,14 @@ def test_incremental_ransomware_scan_and_canary_nofollow(tmp_path: Path):
     chk = ransomware_guard.check_canary(pair)
     assert chk["ok"] is True
 
-    ransomware_guard._DIR_WATERMARK_CACHE.clear()
     scan1 = ransomware_guard.scan_suspect_extensions(str(src))
+    before = src.stat()
+    (src / "file_20.txt").rename(src / "file_20.locked")
+    os.utime(src, ns=(before.st_atime_ns, before.st_mtime_ns))
     scan2 = ransomware_guard.scan_suspect_extensions(str(src))
-    assert scan1["blocked"] is False and scan2["blocked"] is False
-    assert scan2["cached_dirs"] >= 1
+    assert scan1["blocked"] is False
+    assert scan2["blocked"] is True
+    assert scan2["suspect_files"] == ["file_20.locked"]
 
 
 def test_pbs_verify_summary_and_remote_oauth_extraction(
@@ -430,12 +473,13 @@ def test_cli_bootstrap_export_verify_audit_and_api_bootstrap_verify(
     assert cli.main(["hooks"]) == 0
 
     out_bundle = tmp_path / "exported.enc.json"
+    monkeypatch.setattr(
+        cli.getpass, "getpass", lambda _prompt: "strong-passphrase-12345"
+    )
     rc = cli.main(
         [
             "bootstrap-export",
             str(out_bundle),
-            "--passphrase",
-            "strong-passphrase-12345",
             "--without-rclone-conf",
         ]
     )
@@ -452,6 +496,14 @@ def test_cli_bootstrap_export_verify_audit_and_api_bootstrap_verify(
     assert verified["ok"] is True
     assert verified["pairs_count"] == 1
     assert verified["include_secrets"] is False
+
+
+def test_bootstrap_refuses_secret_argument_without_echoing_it(capsys):
+    dummy = "dummy-passphrase-value"
+    assert cli.main(["bootstrap-export", "unused.json", "--passphrase=" + dummy]) == 2
+    output = capsys.readouterr()
+    assert dummy not in output.out + output.err
+    assert "--passphrase-fd" in output.err
 
 
 def test_google_drive_express_token_extraction_and_service_account(

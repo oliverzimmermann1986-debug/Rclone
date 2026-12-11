@@ -195,6 +195,26 @@ body[data-workspace-ready] .settings-layout { gap: 24px; }
   .data-paths-page .pair-warning-row { padding-inline: 12px; }
   .cloud-connections .panel-head { flex-wrap: wrap; }
 }
+.recovery-summary-list {
+  list-style: none;
+  padding: 0;
+}
+.recovery-summary-list > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.1fr);
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.recovery-summary-list > li > .button { justify-self: start; white-space: normal; }
+.recovery-summary-list > li > :is(span, time) { color: var(--text-soft); }
+.weekly-report-counts, .recovery-browser-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.weekly-report-counts > span { padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); }
+@media (max-width: 680px) {
+  .recovery-summary-list > li { grid-template-columns: minmax(0, 1fr); gap: 5px; }
+}
 @media (prefers-reduced-motion: reduce) {
   .record-chevron { transition: none; }
 }

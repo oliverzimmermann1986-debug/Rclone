@@ -3,7 +3,7 @@ import logging
 import subprocess
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.auth import SESSION_COOKIE, require_auth
@@ -27,7 +27,7 @@ def client():
 
 @pytest.fixture
 def rclone(monkeypatch):
-    """Fake rclone binary below the real _rc/_run path."""
+    """Fake private RC requests and the separate read-only rclone probe."""
     monkeypatch.setattr(api_crypt, "_remote_listing", lambda _command: ([], False))
     state = {
         "live": {"cloud": {"type": "pcloud", "token": "tok"}, "old": {"type": "crypt"}},
@@ -43,10 +43,14 @@ def rclone(monkeypatch):
             if state["lsd"] is None:
                 raise subprocess.TimeoutExpired(args, 60)
             return subprocess.CompletedProcess(args, state["lsd"], "", "boom")
-        method, payload = args[3], json.loads(args[-1])
+        raise AssertionError(f"Unexpected rclone command: {args[:2]}")
+
+    def rc(method, payload=None, config=None):
         state["calls"].append((method, payload))
         if method in state["fail"]:
-            return subprocess.CompletedProcess(args, 1, "", "failed: " + args[-1])
+            raise HTTPException(
+                502, "rclone konnte den Einrichtungsschritt nicht abschließen"
+            )
         out = {}
         if method == "config/dump":
             out = state["live"]
@@ -56,13 +60,14 @@ def rclone(monkeypatch):
             state["live"][payload["name"]] = {"type": "crypt", **payload["parameters"]}
         elif method == "config/delete":
             state["live"].pop(payload["name"], None)
-        return subprocess.CompletedProcess(args, 0, json.dumps(out), "")
+        return out
 
     class Db:
         def audit_add(self, event, *, actor, details):
             state["audit"].append((event, actor, details))
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(api_crypt, "_rc", rc)
     monkeypatch.setattr(api_crypt, "get_db", Db)
     return state
 

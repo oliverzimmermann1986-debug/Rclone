@@ -294,14 +294,15 @@ struct LoginView: View {
                     } label: {
                         Label(profile.name, systemImage: "server.rack")
                             .font(.subheadline.weight(.medium))
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: 44)
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(SicherpfadGlassSecondaryButtonStyle(cornerRadius: 14))
                     .disabled(isSigningIn)
                     .accessibilityHint("Wählt diese Adresse und öffnet die Anmeldung. Das Passwort wird nicht gespeichert.")
                 }
             }
+            .padding(.vertical, 4)
         }
 
     }

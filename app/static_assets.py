@@ -15,6 +15,9 @@ from starlette.types import Scope
 
 WEB_CACHE_ASSETS = (
     "style.css",
+    "login.css",
+    "security.css",
+    "webauthn-native.css",
     "alpine.min.js",
     "alpine-expressions.js",
     "ui-helpers.js",
@@ -30,6 +33,7 @@ WEB_CACHE_ASSETS = (
     "app-icon-1024.png",
     "workspace.js",
     "workspace.css",
+    "glass.css",
 )
 
 

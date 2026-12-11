@@ -20,6 +20,7 @@ from ..rclone_args import (
     assert_safe_rclone_config,
     rclone_subprocess_env,
 )
+from ..rclone_bounded import bounded_rclone_capture
 from ..security import ensure_within, parse_browse_roots, require_csrf
 
 router = APIRouter(
@@ -171,7 +172,7 @@ def test_rclone(request: RcloneTest) -> dict[str, Any]:
             cache_dir = os.getenv(
                 "RCLONE_CACHE_DIR", "/opt/rclone-sync/data/.rclone-cache"
             )
-            size_result = subprocess.run(
+            size_result = bounded_rclone_capture(
                 [
                     "rclone",
                     "size",
@@ -181,11 +182,8 @@ def test_rclone(request: RcloneTest) -> dict[str, Any]:
                     "--",
                     remote_path,
                 ],
-                capture_output=True,
-                text=True,
+                max_bytes=64 * 1024,
                 timeout=60,
-                stdin=subprocess.DEVNULL,
-                env=rclone_subprocess_env(),
             )
             response["remote_path"] = remote_path
             if size_result.returncode == 0:
@@ -210,7 +208,7 @@ def test_rclone(request: RcloneTest) -> dict[str, Any]:
                 False if _is_remote(local_path) else Path(local_path).is_dir()
             )
             if _is_remote(local_path):
-                source_result = subprocess.run(
+                source_result = bounded_rclone_capture(
                     [
                         "rclone",
                         "size",
@@ -220,11 +218,8 @@ def test_rclone(request: RcloneTest) -> dict[str, Any]:
                         "--",
                         local_path,
                     ],
-                    capture_output=True,
-                    text=True,
+                    max_bytes=64 * 1024,
                     timeout=60,
-                    stdin=subprocess.DEVNULL,
-                    env=rclone_subprocess_env(),
                 )
                 response["local_exists"] = source_result.returncode == 0
                 if source_result.returncode:

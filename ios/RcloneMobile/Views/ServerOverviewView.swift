@@ -38,6 +38,7 @@ private struct ServerOverviewContent: View {
                 } footer: {
                     Text("Aktualisiert alle 30 Sekunden, solange diese Ansicht im Vordergrund ist. Jede Karte gehört zum angegebenen Server und Konto.")
                 }
+                .sicherpfadGlassListRow()
 
                 Section("Server im Blick") {
                     if store.entries.isEmpty {
@@ -56,6 +57,7 @@ private struct ServerOverviewContent: View {
                         }
                     }
                 }
+                .sicherpfadGlassListRow()
 
                 if !app.isDemoMode {
                     Section {
@@ -68,10 +70,11 @@ private struct ServerOverviewContent: View {
                     } footer: {
                         Text("Die aktive Arbeitsverbindung bleibt beim Hinzufügen erhalten. Bis zu acht Serverprofile werden gespeichert.")
                     }
+                    .sicherpfadGlassListRow()
                 }
             }
+            .sicherpfadGlassScreen()
         }
-        .sicherpfadGlassScreen()
         .navigationTitle("Alle Server")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -240,8 +243,8 @@ private struct ServerOverviewDetailView: View {
                     ContentUnavailableView("Profil entfernt", systemImage: "server.rack")
                 }
             }
+            .sicherpfadGlassScreen()
         }
-        .sicherpfadGlassScreen()
         .navigationTitle("Serverdetails")
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await refresh() }

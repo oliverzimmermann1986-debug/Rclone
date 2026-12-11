@@ -24,7 +24,7 @@ export const coreMethods = {
       ['all', 'enabled', 'disabled', 'issues', 'destructive'],
       'all',
     );
-    this.jobs.kind = safeStoredValue('rclone-sync-job-kind', ['', 'backup', 'check', 'quicksync', 'restoretest', 'pbs', 'bitrotscrub', 'bootdrill'], '');
+    this.jobs.kind = safeStoredValue('rclone-sync-job-kind', ['', 'backup', 'check', 'quicksync', 'restoretest', 'pbs', 'bitrotscrub', 'cloudtransfer', 'bootdrill'], '');
     this.jobs.status = safeStoredValue(
       'rclone-sync-job-status',
       ['', 'running', 'ok', 'error', 'warning', 'skipped', 'cancelled', 'stale'],
@@ -561,22 +561,22 @@ export const coreMethods = {
 
   busy() {
     return Boolean(
-      this.pending.backup || this.pending.quick || this.pending.pbs ||
+      this.pending.backup || this.pending.quick || this.pending.cloudTransfer || this.pending.pbs ||
       this.status?.backup || this.status?.check || this.status?.quicksync || this.status?.restoretest || this.status?.pbs ||
-      this.status?.bitrotscrub || this.status?.bootdrill || this.status?.recovery,
+      this.status?.bitrotscrub || this.status?.cloudtransfer || this.status?.bootdrill || this.status?.recovery,
     );
   },
 
   rcloneBusy() {
     return Boolean(
-      this.pending.backup || this.pending.quick ||
-      this.status?.backup || this.status?.check || this.status?.quicksync || this.status?.restoretest || this.status?.bitrotscrub || this.status?.recovery,
+      this.pending.backup || this.pending.quick || this.pending.cloudTransfer ||
+      this.status?.backup || this.status?.check || this.status?.quicksync || this.status?.restoretest || this.status?.bitrotscrub || this.status?.cloudtransfer || this.status?.recovery,
     );
   },
 
   runningJob() {
     return this.status?.backup || this.status?.check || this.status?.quicksync || this.status?.restoretest || this.status?.pbs ||
-      this.status?.bitrotscrub || this.status?.bootdrill || this.status?.recovery || null;
+      this.status?.bitrotscrub || this.status?.cloudtransfer || this.status?.bootdrill || this.status?.recovery || null;
   },
 
   runningKind() {
@@ -586,6 +586,7 @@ export const coreMethods = {
     if (this.status?.quicksync) return 'Quick-Sync';
     if (this.status?.restoretest) return 'Restore-Drill';
     if (this.status?.bitrotscrub) return 'Bitrot-Scrub';
+    if (this.status?.cloudtransfer || this.pending.cloudTransfer) return 'Cloud-Umzug';
     if (this.status?.bootdrill) return 'Boot-Drill';
     if (this.status?.recovery) return 'Wiederherstellung';
     if (this.pending.backup) return 'Backup';
@@ -709,6 +710,7 @@ export const coreMethods = {
     if (this.picker.show) return this.$refs.pickerDialog;
     if (this.jobModal.show) return this.$refs.jobDialog;
     if (this.quickModal.show) return this.$refs.quickDialog;
+    if (this.cloudTransfer.show) return this.$refs.cloudTransferDialog;
     if (this.plan.data) return this.$refs.planDialog;
     return null;
   },
@@ -932,6 +934,7 @@ export const coreMethods = {
     else if (this.picker.show) this.closePicker();
     else if (this.jobModal.show) this.closeJob();
     else if (this.quickModal.show) this.closeQuick();
+    else if (this.cloudTransfer.show) this.closeCloudTransfer();
     else if (this.plan.data) this.closePlan();
     else this.closeNavigation();
   },
@@ -1034,7 +1037,7 @@ export const coreMethods = {
   },
 
   kindLabel(kind) {
-    return ({ backup: 'Backup', check: 'Check', quicksync: 'Quick-Sync', pbs: 'PBS-Backup', restoretest: 'Restore-Drill', bitrotscrub: 'Bitrot-Scrub', bootdrill: 'Boot-Drill' })[kind] || kind || 'Job';
+    return ({ backup: 'Backup', check: 'Check', quicksync: 'Quick-Sync', pbs: 'PBS-Backup', restoretest: 'Restore-Drill', bitrotscrub: 'Bitrot-Scrub', cloudtransfer: 'Cloud-Umzug', bootdrill: 'Boot-Drill' })[kind] || kind || 'Job';
   },
 
   directionLabel(pair) {

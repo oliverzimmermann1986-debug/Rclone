@@ -1,0 +1,316 @@
+/* Sicherpfad glass surfaces. Status colors and the underlying controls
+   stay owned by the workspace and login styles. */
+:is(.glass-workspace, .glass-login) {
+  --glass-canvas: var(--bg);
+  --glass-scene: none;
+  --glass-panel: var(--surface, var(--panel));
+  --glass-inset: var(--surface-2, var(--field));
+  --glass-frost: var(--surface, var(--panel));
+  --glass-edge: var(--border, var(--line));
+  --glass-seam: var(--border, var(--line));
+  --glass-glint: transparent;
+  --glass-shadow: var(--shadow-md, 0 18px 68px -36px #123e33);
+  --glass-raised: var(--shadow-lg, 0 28px 100px -38px #102c27);
+  --glass-rail: #173729;
+  --glass-rail-sheen: radial-gradient(ellipse at 0 0, #77c8aa30, transparent 60%),
+    radial-gradient(ellipse at 100% 88%, #427d812e, transparent 64%);
+  --glass-overlay: #10231e82;
+  --glass-radius: 20px;
+  --glass-chrome-radius: 18px;
+
+  isolation: isolate;
+  background-color: var(--glass-canvas);
+}
+
+@supports (color: light-dark(white, black)) {
+  :is(.glass-workspace, .glass-login) {
+    --glass-canvas: light-dark(#e3eeea, #0b1918);
+    --glass-scene:
+      radial-gradient(ellipse at 83% -12%, light-dark(#90bfc5bd, #234c5ccb), transparent 55%),
+      radial-gradient(ellipse at 19% 18%, light-dark(#a8d8bdcc, #21634791), transparent 51%),
+      radial-gradient(ellipse at 94% 91%, light-dark(#e7e4c5e6, #3f483167), transparent 46%),
+      linear-gradient(132deg, transparent 18%, light-dark(#ffffff9c, #80cfc824) 43%, transparent 68%);
+    --glass-panel: linear-gradient(150deg, light-dark(#fffffff0, #233c34e8), light-dark(#f5fffaad, #173130bc));
+    --glass-inset: light-dark(#f4faf5da, #1a2e2af0);
+    --glass-frost: light-dark(#f6fcf5c2, #172c26d9);
+    --glass-edge: light-dark(#ffffffdb, #a6e3cf36);
+    --glass-seam: light-dark(#46756345, #a4ddc43d);
+    --glass-glint: light-dark(#ffffffdf, #d0ffee2e);
+    --glass-shadow: 0 16px 38px -26px light-dark(#15443678, #020d0cd9);
+    --glass-raised: 0 30px 72px -28px light-dark(#153e366e, #010b0be0);
+    --glass-rail: light-dark(#174439f0, #0e2824ee);
+    --glass-lead: radial-gradient(ellipse at 95% 8%, light-dark(#a8dbcea8, #3b796a87), transparent 72%),
+      linear-gradient(115deg, light-dark(#f6fff4ed, #274b3eea), light-dark(#d4ede4a3, #153433b3));
+  }
+}
+
+:is(.glass-workspace, .glass-login)::before {
+  content: "";
+  position: fixed;
+  z-index: -1;
+  inset: 0;
+  background: var(--glass-scene);
+  pointer-events: none;
+}
+
+.glass-workspace .console-navigation {
+  background: var(--glass-rail-sheen), var(--glass-rail);
+  border: 1px solid #b7f0dc38;
+  box-shadow: inset 0 1px #d3ffed29, 0 24px 64px -26px #0a302dc2;
+}
+
+.glass-workspace .main-nav button:hover {
+  background: #e1fff019;
+}
+
+.glass-workspace .main-nav button.active {
+  background: linear-gradient(122deg, #d5edbb, #b9dbc1);
+  box-shadow: inset 0 1px #fdffedd9, 0 8px 18px -12px #071d19d9;
+}
+
+.glass-workspace .console-context-bar {
+  margin: 0 12px;
+  top: 8px;
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--glass-chrome-radius);
+  background: transparent;
+  box-shadow: inset 0 1px var(--glass-glint), 0 0 0 1px var(--glass-seam), var(--glass-shadow);
+}
+
+/* Keeping the filter on this layer preserves viewport anchoring for menus. */
+.glass-workspace .console-context-bar::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--glass-frost);
+  pointer-events: none;
+}
+
+.glass-workspace #main-content {
+  scroll-margin-block-start: calc(var(--topbar-height) + 14px);
+}
+
+.glass-workspace :is(
+  .console-main .panel, .overview-facts, .overview-lead,
+  .data-paths-page .pair-card, .data-paths-toolbar, .definition-list, .console-savebar
+) {
+  border-color: var(--glass-edge);
+  border-radius: var(--glass-radius);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px var(--glass-glint), 0 0 0 1px var(--glass-seam), var(--glass-shadow);
+}
+
+.glass-workspace .data-paths-page .pair-card.open {
+  border-color: var(--border-strong);
+}
+
+.glass-workspace .overview-lead {
+  position: relative;
+  overflow: hidden;
+  min-height: 118px;
+  padding: 20px 24px;
+  background: var(--glass-lead, var(--glass-panel));
+}
+
+.glass-workspace .overview-lead::after {
+  content: "";
+  position: absolute;
+  inset: auto -35px -106px auto;
+  width: min(42%, 480px);
+  height: 250px;
+  border: 1px solid var(--glass-glint);
+  border-radius: 50%;
+  transform: rotate(-21deg);
+  box-shadow: inset 0 0 0 19px var(--glass-glint), 0 0 0 25px var(--glass-glint);
+  opacity: .42;
+  pointer-events: none;
+}
+
+.glass-workspace .overview-lead > * {
+  position: relative;
+  z-index: 1;
+}
+
+.glass-workspace .overview-lead .metric-value.text {
+  font-size: clamp(1.45rem, 2.5vw, 2.05rem);
+}
+
+.glass-workspace .overview-primary .panel-head {
+  background: transparent;
+}
+
+.glass-workspace .workspace-tabs {
+  width: fit-content;
+  max-width: 100%;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--glass-seam);
+  border-radius: 16px;
+  background: var(--glass-frost);
+  box-shadow: inset 0 1px var(--glass-glint);
+}
+
+.glass-workspace .workspace-tab {
+  min-height: 38px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 11px;
+}
+
+.glass-workspace .workspace-tab[aria-selected="true"] {
+  border-color: var(--glass-edge);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px var(--glass-glint), var(--glass-shadow);
+}
+
+.glass-workspace :is(.records-section > .toolbar, .job-editor, .modal-footer) {
+  background: var(--glass-inset);
+}
+
+.glass-workspace :is(.modal-dialog, .command-palette, .console-action-menu-items, .global-progress, .toast) {
+  border-color: var(--glass-seam);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px var(--glass-glint), var(--glass-raised);
+}
+
+.glass-workspace :is(.modal-dialog, .command-palette, .console-action-menu-items) {
+  border-radius: var(--glass-radius);
+}
+
+.glass-workspace :is(.modal, .command-palette-backdrop, .nav-scrim) {
+  background: var(--glass-overlay);
+}
+
+.glass-workspace .global-progress {
+  border-color: color-mix(in srgb, var(--running) 48%, var(--glass-seam));
+}
+
+.glass-workspace .toast.ok { border-color: color-mix(in srgb, var(--ok) 48%, var(--glass-seam)); }
+.glass-workspace .toast.warn { border-color: color-mix(in srgb, var(--warning) 48%, var(--glass-seam)); }
+.glass-workspace .toast:is(.error, .err) { border-color: color-mix(in srgb, var(--danger) 48%, var(--glass-seam)); }
+
+.glass-workspace .button.secondary,
+.glass-login button.secondary {
+  background: var(--glass-inset);
+}
+
+.glass-workspace .button.secondary:hover:not(:disabled),
+.glass-login button.secondary:hover:not(:disabled) {
+  background: var(--surface, var(--panel));
+}
+
+.glass-workspace .button.primary,
+.glass-login .login button[type="submit"] {
+  box-shadow: inset 0 1px #f5ffeb48, 0 6px 14px -10px var(--primary);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .glass-workspace .console-context-bar::before,
+  .glass-workspace .mobile-nav {
+    -webkit-backdrop-filter: blur(16px) saturate(1.12);
+    backdrop-filter: blur(16px) saturate(1.12);
+  }
+
+  .glass-workspace :is(.modal, .command-palette-backdrop, .nav-scrim) {
+    -webkit-backdrop-filter: blur(8px);
+    backdrop-filter: blur(8px);
+  }
+}
+
+@media (min-width: 901px) {
+  .glass-workspace .console-navigation {
+    inset: 12px auto 12px 12px;
+    width: calc(var(--sidebar-width) - 16px);
+    border-radius: var(--glass-radius);
+  }
+
+  .glass-workspace .console-context-bar {
+    margin-inline: 24px 32px;
+    top: 12px;
+    padding-inline: 20px;
+  }
+}
+
+@media (max-width: 900px) {
+  .glass-workspace .console-navigation {
+    border-radius: 0 var(--glass-radius) var(--glass-radius) 0;
+  }
+
+  .glass-workspace .mobile-nav {
+    inset-inline: 8px;
+    bottom: calc(6px + env(safe-area-inset-bottom));
+    height: 62px;
+    padding: 4px;
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--glass-chrome-radius);
+    background: var(--glass-frost);
+    box-shadow: inset 0 1px var(--glass-glint), 0 0 0 1px var(--glass-seam), var(--glass-raised);
+  }
+
+  .glass-workspace .mobile-nav button {
+    color: var(--text-soft);
+  }
+
+  .glass-workspace .mobile-nav button.active {
+    color: var(--primary);
+    box-shadow: inset 0 1px var(--glass-glint);
+  }
+
+  .glass-workspace .workspace-tab {
+    min-height: 44px;
+  }
+}
+
+.glass-login .shell {
+  border-color: var(--glass-edge);
+  background: var(--glass-panel);
+  box-shadow: inset 0 1px var(--glass-glint), 0 0 0 1px var(--glass-seam), var(--glass-raised);
+}
+
+.glass-login .intro {
+  background: var(--glass-rail-sheen), var(--glass-rail);
+}
+
+.glass-login input {
+  background: var(--glass-inset);
+}
+
+@media (max-width: 680px) {
+  .glass-login {
+    padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+  }
+
+  .glass-login .shell {
+    min-height: calc(100dvh - max(12px, env(safe-area-inset-top)) - max(12px, env(safe-area-inset-bottom)));
+    border: 1px solid var(--glass-edge);
+    border-radius: var(--glass-radius);
+  }
+
+  .glass-login .login-panel {
+    min-height: 0;
+    padding-block: 24px;
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :is(.glass-workspace, .glass-login) {
+    --glass-scene: none;
+    --glass-panel: var(--surface, var(--panel));
+    --glass-lead: var(--glass-panel);
+    --glass-inset: var(--surface-2, var(--field));
+    --glass-frost: var(--glass-panel);
+    --glass-edge: var(--border-strong, var(--line-strong));
+    --glass-seam: var(--glass-edge);
+    --glass-glint: transparent;
+    --glass-rail: #173729;
+    --glass-rail-sheen: none;
+  }
+
+  .glass-workspace .console-context-bar::before,
+  .glass-workspace :is(.mobile-nav, .modal, .command-palette-backdrop, .nav-scrim) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}

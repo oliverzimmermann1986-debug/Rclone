@@ -111,6 +111,87 @@ def test_backup_sqlite_directory_and_stale_cleanup(tmp_path):
     assert _read_sqlite_rows(snap_main) == [(1, "one"), (2, "two"), (3, "three")]
 
 
+def test_oversized_sqlite_database_blocks_sync_and_preserves_prior_snapshot(
+    tmp_path, monkeypatch
+):
+    source = tmp_path / "source"
+    database = source / "large.db"
+    _create_sqlite_db(database, [(1, "previous")])
+    sqlite_consistency.backup_sqlite_directory(str(source))
+    snapshot = source / sqlite_consistency.SNAPSHOT_DIR_NAME / database.name
+    monkeypatch.setattr(
+        sqlite_consistency, "_MAX_SQLITE_BYTES", database.stat().st_size - 1
+    )
+
+    result = sqlite_consistency.backup_sqlite_directory(str(source))
+    assert result["failed"][0]["file"] == "large.db"
+    assert "2 GiB" in result["failed"][0]["error"]
+    assert result["stale_removed"] == []
+
+    with pytest.raises(RuntimeError, match=r"large\.db.*Snapshot-Limit"):
+        with sqlite_consistency.sqlite_consistent_source(
+            {"local": str(source), "direction": "push", "sqlite_backup": True}
+        ):
+            pytest.fail("oversized SQLite source must block the sync")
+    assert _read_sqlite_rows(snapshot) == [(1, "previous")]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Unix filename syntax")
+def test_sqlite_snapshot_quotes_uri_special_characters(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    database = source / "safe?mode=rw#fragment.db"
+    _create_sqlite_db(database, [(1, "safe")])
+    result = sqlite_consistency.backup_sqlite_directory(str(source))
+    assert result["failed"] == []
+    assert result["files"] == [database.name]
+    snapshot = source / sqlite_consistency.SNAPSHOT_DIR_NAME / database.name
+    assert _read_sqlite_rows(snapshot) == [(1, "safe")]
+
+
+def test_unreadable_sqlite_source_directory_stops_snapshot(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def broken_walk(_root, *, onerror, **_kwargs):
+        onerror(PermissionError("source unreadable"))
+        yield source, [], []
+
+    monkeypatch.setattr(sqlite_consistency, "bounded_walk", broken_walk)
+    with pytest.raises(PermissionError, match="unreadable"):
+        sqlite_consistency.backup_sqlite_directory(str(source))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Symlink guard requires Unix")
+def test_sqlite_source_symlink_stops_snapshot(tmp_path):
+    source = tmp_path / "source"
+    source.mkdir()
+    outside = tmp_path / "outside.db"
+    _create_sqlite_db(outside, [(1, "outside")])
+    (source / "link.db").symlink_to(outside)
+    with pytest.raises(ValueError, match="Unsicherer SQLite-Quellpfad"):
+        sqlite_consistency.backup_sqlite_directory(str(source))
+
+
+def test_truncated_sqlite_scan_keeps_prior_snapshots(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+
+    def truncated_walk(_root, **_kwargs):
+        yield source, [], []
+        raise sqlite_consistency.WalkLimitError("limit")
+
+    monkeypatch.setattr(sqlite_consistency, "bounded_walk", truncated_walk)
+    monkeypatch.setattr(
+        sqlite_consistency,
+        "_cleanup_stale_snapshots",
+        lambda *_a, **_k: pytest.fail("incomplete scans must not delete snapshots"),
+    )
+    result = sqlite_consistency.backup_sqlite_directory(str(source))
+    assert result["truncated"] is True
+    assert result["stale_removed"] == []
+
+
 def test_sqlite_consistent_source_context_manager(tmp_path):
     source = tmp_path / "data"
     source.mkdir()
@@ -154,6 +235,33 @@ def test_sqlite_consistent_source_context_manager(tmp_path):
             {
                 "name": "p1",
                 "local": "remote:bucket",
+                "direction": "push",
+                "sqlite_backup": True,
+            }
+        ):
+            pass
+
+
+@pytest.mark.parametrize(
+    "incomplete",
+    [
+        {"failed": [{"file": "app.db", "error": "unreadable"}], "truncated": False},
+        {"failed": [], "truncated": True},
+    ],
+)
+def test_incomplete_sqlite_snapshot_blocks_sync(tmp_path, monkeypatch, incomplete):
+    source = tmp_path / "data"
+    source.mkdir()
+    monkeypatch.setattr(
+        sqlite_consistency,
+        "backup_sqlite_directory",
+        lambda _path: incomplete,
+    )
+    with pytest.raises(RuntimeError, match="unvollständig"):
+        with sqlite_consistency.sqlite_consistent_source(
+            {
+                "name": "p1",
+                "local": str(source),
                 "direction": "push",
                 "sqlite_backup": True,
             }

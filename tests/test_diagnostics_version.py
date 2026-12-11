@@ -16,19 +16,19 @@ def _fake_run(stdout):
 def test_current_version_is_ok(monkeypatch):
     monkeypatch.setattr(api_diagnostics, "rclone_subprocess_env", lambda: {})
     monkeypatch.setattr(
-        subprocess, "run", _fake_run("rclone v1.70.0\n- os/version: debian")
+        subprocess, "run", _fake_run("rclone v1.76.0\n- os/version: debian")
     )
     result = api_diagnostics._rclone_version_check()
     assert result["level"] == "ok"
-    assert result["version"] == "1.70.0"
+    assert result["version"] == "1.76.0"
 
 
 def test_old_version_warns(monkeypatch):
     monkeypatch.setattr(api_diagnostics, "rclone_subprocess_env", lambda: {})
-    monkeypatch.setattr(subprocess, "run", _fake_run("rclone v1.65.2"))
+    monkeypatch.setattr(subprocess, "run", _fake_run("rclone v1.75.2"))
     result = api_diagnostics._rclone_version_check()
     assert result["level"] == "warn"
-    assert result["version"] == "1.65.2"
+    assert result["version"] == "1.75.2"
 
 
 def test_newer_major_is_ok(monkeypatch):

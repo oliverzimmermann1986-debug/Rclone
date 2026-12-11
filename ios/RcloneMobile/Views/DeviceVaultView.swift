@@ -96,6 +96,9 @@ struct DeviceVaultView: View {
             heroSection
             destinationSection
             importSection
+            if !model.isDemoMode {
+                AlbumBackupSection(scope: queueScope, pairName: selectedPairName)
+            }
             inboxSection
             importProgressSection
             unassignedSection
@@ -521,6 +524,7 @@ struct DeviceVaultView: View {
         do {
             _ = try await model.withCurrentClient { try await $0.removeVaultLocalCopy(uploadID: item.id, currentPassword: removalPassword) }
             pendingRemoval = nil
+            VaultFilesLocation.signalChanges()
             await loadLibrary()
         } catch { transfer.errorMessage = error.localizedDescription; pendingRemoval = nil }
     }

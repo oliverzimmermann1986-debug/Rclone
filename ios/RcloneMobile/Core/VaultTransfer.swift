@@ -16,12 +16,16 @@ final class VaultTransferModel: ObservableObject {
     private let chunkSize = 1024 * 1024
     private var liveActivity: Activity<ProtectionActivityAttributes>?
     private let queueStore: VaultQueueStore
+    private let showsLiveActivity: Bool
     private var pauseRequested = false
     private var activeScopeKeys: Set<String> = []
     private var displayedScope: VaultQueueScope?
     private var libraryGeneration = 0
 
-    init(queueStore: VaultQueueStore = VaultQueueStore()) { self.queueStore = queueStore }
+    init(queueStore: VaultQueueStore = VaultQueueStore(), showsLiveActivity: Bool = true) {
+        self.queueStore = queueStore
+        self.showsLiveActivity = showsLiveActivity
+    }
 
     func loadQueue(scope: VaultQueueScope, activeScopeKeys: Set<String>? = nil) {
         if displayedScope != scope {
@@ -92,7 +96,13 @@ final class VaultTransferModel: ObservableObject {
         }
     }
 
-    func resumeQueue(scope: VaultQueueScope, using client: any APIClientProtocol, isCurrentScope: () -> Bool) async {
+    func resumeQueue(
+        scope: VaultQueueScope,
+        using client: any APIClientProtocol,
+        onVerified: ((VaultQueueEntry) throws -> Void)? = nil,
+        refreshAfterTransfer: Bool = true,
+        isCurrentScope: () -> Bool
+    ) async {
         guard !isWorking else { return }
         if displayedScope == nil { loadQueue(scope: scope) }
         isWorking = true
@@ -110,7 +120,10 @@ final class VaultTransferModel: ObservableObject {
                 activeEntryID = entry.id
                 do {
                     try await transfer(&entry, scope: scope, using: client, isCurrentScope: isCurrentScope)
+                    try checkActiveScope(isCurrentScope)
+                    try onVerified?(entry)
                     try queueStore.remove(entry)
+                    VaultFilesLocation.signalChanges()
                     refreshDisplayedQueue(fallback: scope)
                 } catch {
                     entry.state = error is CancellationError ? "waiting" : "error"
@@ -120,7 +133,7 @@ final class VaultTransferModel: ObservableObject {
                 }
             }
             try checkActiveScope(isCurrentScope)
-            await refreshLibrary(identity: scope.pairID, using: client)
+            if refreshAfterTransfer { await refreshLibrary(identity: scope.pairID, using: client) }
         } catch is CancellationError {
             await endLiveActivity(current, cancelled: true)
         } catch {
@@ -294,6 +307,7 @@ final class VaultTransferModel: ObservableObject {
     }
 
     private func updateLiveActivity(_ status: VaultUploadStatus) async {
+        guard showsLiveActivity else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         let state = ProtectionActivityAttributes.ContentState(
             kind: "vault",
@@ -325,15 +339,15 @@ final class VaultTransferModel: ObservableObject {
         liveActivity = nil
         let state = ProtectionActivityAttributes.ContentState(
             kind: "vault",
-            pair: status?.filename ?? "Geräte-Vault",
+            pair: "Geräte-Vault",
             status: cancelled ? "cancelled" : (error == nil ? "ready" : "error"),
             percent: error == nil && !cancelled ? 100 : status.map { $0.fractionCompleted * 100 },
             transferred: status.map { ByteCountFormatter.string(fromByteCount: $0.received, countStyle: .file) },
-            error: error
+            error: nil
         )
         await activity.end(
             ActivityContent(state: state, staleDate: nil),
-            dismissalPolicy: .default
+            dismissalPolicy: .immediate
         )
     }
 }

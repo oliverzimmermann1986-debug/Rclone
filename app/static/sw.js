@@ -1,7 +1,7 @@
 /* Statischer App-Shell-Cache. Authentifizierte und dynamische Antworten
    werden bewusst nie vom Service Worker verarbeitet oder gespeichert. */
 const CACHE_PREFIX = 'rclone-sync-static-';
-const CACHE_NAME = `${CACHE_PREFIX}v6`;
+const CACHE_NAME = `${CACHE_PREFIX}v7`;
 const STATIC_ASSETS = new Set([
   '/static/style.css',
   '/static/alpine.min.js',
@@ -17,6 +17,7 @@ const STATIC_ASSETS = new Set([
   '/static/app-settings.js',
   '/static/workspace.js',
   '/static/workspace.css',
+  '/static/glass.css',
   '/static/manifest.json',
   '/static/app-icon-192.png',
   '/static/app-icon-512.png',

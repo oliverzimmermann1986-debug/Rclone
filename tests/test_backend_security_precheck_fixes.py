@@ -295,6 +295,7 @@ def test_sync_pair_executes_pre_and_post_hooks_and_handles_security_errors(
         rclone_sync.protection, "record_anomaly_baseline", lambda *_a, **_kw: None
     )
 
+    (tmp_path / "dok").mkdir()
     pair = {
         "name": "Dok",
         "local": str(tmp_path / "dok"),
@@ -619,6 +620,7 @@ def test_api_test_restricts_unsaved_local_paths_to_browse_roots(
             "",
         ),
     )
+    monkeypatch.setattr(api_test, "bounded_rclone_capture", api_test.subprocess.run)
 
     # Unsaved pair pointing to forbidden_outside -> 403
     with pytest.raises(HTTPException) as exc_forb:

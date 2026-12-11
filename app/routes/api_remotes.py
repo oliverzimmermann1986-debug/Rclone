@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -10,6 +13,7 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
@@ -259,6 +263,44 @@ def _resolve_redirect_location(local_auth_url: str) -> str:
     return ""
 
 
+def _authorize_backend_options(authorize_cmd: str) -> tuple[str, dict[str, str]] | None:
+    """Extract approved OAuth options without copying credentials into argv."""
+    try:
+        parts = shlex.split(authorize_cmd)
+        if len(parts) < 3 or parts[:2] != ["rclone", "authorize"]:
+            return None
+        args = [part for part in parts[2:] if part != "--auth-no-open-browser"]
+        if not 1 <= len(args) <= 3 or any(part.startswith("-") for part in args):
+            return None
+        backend = args[0].lower()
+        if backend not in {"drive", "onedrive", "pcloud"}:
+            return None
+        options: dict[str, str] = {}
+        if len(args) == 2:
+            encoded = args[1].strip()
+            if len(encoded) > 32768:
+                return None
+            padded = encoded + "=" * (-len(encoded) % 4)
+            decoded = base64.b64decode(padded, validate=True)
+            if len(decoded) > 16384:
+                return None
+            values = json.loads(decoded)
+            if not isinstance(values, dict):
+                return None
+            for key in ("client_id", "client_secret", "scope"):
+                if key in values:
+                    if not isinstance(values[key], str) or len(values[key]) > 4096:
+                        return None
+                    options[key] = values[key]
+        elif len(args) == 3:
+            if len(args[1]) > 4096 or len(args[2]) > 4096:
+                return None
+            options = {"client_id": args[1], "client_secret": args[2]}
+        return backend, options
+    except (ValueError, UnicodeError, binascii.Error):
+        return None
+
+
 def _start_browser_auth_helper(setup: Setup, authorize_cmd: str) -> None:
     """Startet `rclone authorize --auth-no-open-browser` auf dem Server, um die direkte Google-Login-URL bereitzustellen."""
     for other in list(_setups.values()):
@@ -277,19 +319,21 @@ def _start_browser_auth_helper(setup: Setup, authorize_cmd: str) -> None:
     setup.auth_state = ""
     if not authorize_cmd or not shutil.which("rclone"):
         return
-    try:
-        parts = shlex.split(authorize_cmd)
-    except ValueError:
+    extracted = _authorize_backend_options(authorize_cmd)
+    if extracted is None:
         return
-    if len(parts) < 2 or parts[0] != "rclone" or parts[1] != "authorize":
-        return
-    tail = [p for p in parts[2:] if not p.startswith("-")][:2]
-    if not tail:
-        return
-    env = rclone_subprocess_env()
+    backend, options = extracted
+    prefix = f"RCLONE_{backend.upper()}_"
+    env = {
+        key: value
+        for key, value in rclone_subprocess_env().items()
+        if not key.startswith(prefix)
+    }
+    for key, value in options.items():
+        env[f"{prefix}{key.upper()}"] = value
     try:
         proc = subprocess.Popen(
-            ["rclone", "authorize", *tail, "--auth-no-open-browser"],
+            ["rclone", "authorize", backend, "--auth-no-open-browser"],
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -306,8 +350,11 @@ def _start_browser_auth_helper(setup: Setup, authorize_cmd: str) -> None:
         stream = proc.stdout
         if stream is None:
             return
-        for line in stream:
-            setup.auth_output.append(line)
+        retained = 0
+        while line := stream.readline(8192):
+            if retained < 256 * 1024:
+                setup.auth_output.append(line[: 256 * 1024 - retained])
+                retained += min(len(line), 256 * 1024 - retained)
             if not setup.direct_auth_url:
                 match = _AUTH_URL_RE.search(line)
                 if match:
@@ -554,41 +601,116 @@ def _validate_remote_parameters(provider: str, parameters: dict[str, Any]) -> No
             raise HTTPException(400, f"Unzulässige Konfigurationsoption: {raw_key}")
 
 
-def _run(args: list[str], payload: dict | None = None) -> Any:
-    env = rclone_subprocess_env()
+class _UnixRCConnection(http.client.HTTPConnection):
+    """HTTP over a private Unix socket; no RC port is exposed on the network."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__("localhost", timeout=60)
+        self._socket_path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.sock.settimeout(self.timeout)
+            self.sock.connect(self._socket_path)
+        except OSError:
+            self.sock.close()
+            self.sock = None
+            raise
+
+
+def _wait_for_rc_socket(process: subprocess.Popen[Any], path: Path) -> None:
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            break
+        if path.exists():
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                    probe.settimeout(0.2)
+                    probe.connect(str(path))
+                return
+            except OSError:
+                pass
+        time.sleep(0.05)
+    raise OSError("rclone RC konnte nicht gestartet werden")
+
+
+def _run(method: str, payload: dict | None = None, config: str | None = None) -> Any:
+    if os.name != "posix":
+        raise HTTPException(503, "Die sichere Remote-Einrichtung benötigt Unix-Sockets")
+    env = {
+        key: value
+        for key, value in rclone_subprocess_env().items()
+        if not key.startswith("RCLONE_RC_")
+    }
     env["RCLONE_LOG_LEVEL"] = "NOTICE"
     try:
-        result = subprocess.run(
-            ["rclone", *args, "--json", json.dumps(payload or {})],
-            env=env,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=60,
-        )
-        if result.returncode:
-            raise _setup_failure(result, payload)
-        return json.loads(result.stdout or "{}")
+        with tempfile.TemporaryDirectory(prefix="sfp-rc-") as directory:
+            os.chmod(directory, 0o700)
+            socket_path = Path(directory) / "rc.sock"
+            command = [
+                "rclone",
+                "rcd",
+                f"--rc-addr=unix://{socket_path}",
+                "--rc-no-auth",
+            ]
+            if config:
+                command += ["--config", config]
+            process = subprocess.Popen(
+                command,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                _wait_for_rc_socket(process, socket_path)
+                connection = _UnixRCConnection(str(socket_path))
+                try:
+                    connection.request(
+                        "POST",
+                        f"/{method}",
+                        body=json.dumps(payload or {}),
+                        headers={"Content-Type": "application/json"},
+                    )
+                    response = connection.getresponse()
+                    output = response.read(8 * 1024 * 1024 + 1)
+                    if len(output) > 8 * 1024 * 1024:
+                        raise ValueError("rclone RC response too large")
+                finally:
+                    connection.close()
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+        decoded = output.decode("utf-8", errors="replace")
+        if not 200 <= response.status < 300:
+            raise _setup_failure(
+                subprocess.CompletedProcess(command, response.status, decoded, ""),
+                payload,
+            )
+        return json.loads(decoded or "{}")
     except FileNotFoundError:
         raise HTTPException(
             503, "rclone ist auf dem Server nicht installiert"
         ) from None
-    except subprocess.TimeoutExpired:
+    except (TimeoutError, subprocess.TimeoutExpired):
         raise HTTPException(
             504, "Zeitlimit bei der Remote-Einrichtung erreicht"
         ) from None
-    except (OSError, ValueError):
+    except (OSError, ValueError, UnicodeError):
         raise HTTPException(
             502, "Die rclone-Antwort konnte nicht verarbeitet werden"
         ) from None
 
 
 def _rc(method: str, payload: dict | None = None, config: str | None = None) -> dict:
-    args = ["rc", "--loopback", method]
-    if config:
-        args += ["--config", config]
-    return _run(args, payload)
+    return _run(method, payload, config)
 
 
 def _expire() -> None:
