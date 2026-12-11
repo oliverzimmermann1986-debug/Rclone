@@ -1365,7 +1365,7 @@ final class APIClient: APIClientProtocol {
         request.setValue(origin, forHTTPHeaderField: "Origin")
         try addCSRF(to: &request)
         let (data, response) = try await performDataRequest(request)
-        try validate(response, data: data)
+        try validate(response, data: data, allowed: 200..<300)
         return try decoder.decode(SessionRevokeResponse.self, from: data)
     }
 
