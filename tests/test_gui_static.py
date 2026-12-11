@@ -142,10 +142,10 @@ def test_gui_assets_reference_current_cache_version():
 
 
 def test_login_uses_system_theme_and_mobile_full_frame():
-    login = (STATIC / "login.html").read_text(encoding="utf-8")
-    compact = re.sub(r"\s+", "", login)
+    login_css = (STATIC / "login.css").read_text(encoding="utf-8")
+    compact = re.sub(r"\s+", "", login_css)
 
-    assert re.search(r"color-scheme\s*:\s*light\s+dark", login)
+    assert re.search(r"color-scheme\s*:\s*light\s+dark", login_css)
     assert "prefers-color-scheme:dark" in compact
     assert "min-height:100dvh" in compact
     mobile_shell = re.search(r"@media\(max-width:680px\).*?\.shell\{([^}]+)\}", compact)

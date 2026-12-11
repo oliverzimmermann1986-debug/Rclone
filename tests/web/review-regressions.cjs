@@ -871,7 +871,8 @@ test('G-04..G-07: WCAG contrast tokens, security.html palette, webauthn theme sy
   assert.match(workspaceCss, /@media\s*\(max-width:\s*960px\)/);
 
   const securityHtml = fs.readFileSync(path.join(root, 'app/static/security.html'), 'utf8');
-  const secDarkVars = Object.fromEntries([...securityHtml.match(/html\[data-theme="dark"\]\s*\{([\s\S]*?)\n    \}/)[1].matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
+  const securityCss = fs.readFileSync(path.join(root, 'app/static/security.css'), 'utf8');
+  const secDarkVars = Object.fromEntries([...securityCss.match(/html\[data-theme="dark"\]\s*\{([\s\S]*?)\n\}/)[1].matchAll(/--([\w-]+):\s*(#[0-9a-f]{6})/gi)].map((m) => [m[1], m[2]]));
   assert(contrast(secDarkVars.primary, secDarkVars['on-primary']) >= 4.5, 'security.html dark primary button contrast >= 4.5:1');
 
   for (const htmlFile of ['index.html', 'login.html', 'security.html']) {

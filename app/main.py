@@ -799,6 +799,9 @@ STATIC_ASSET_ALLOWLIST = frozenset(
         "app-settings.js",
         "ui-helpers.js",
         "style.css",
+        "login.css",
+        "security.css",
+        "webauthn-native.css",
         "workspace.js",
         "workspace.css",
         "glass.css",
@@ -843,6 +846,8 @@ def _read_cached_html(path: Path) -> str:
 @app.get("/login", response_class=HTMLResponse)
 def login_form(request: Request):
     html = _read_cached_html(STATIC_DIR / "login.html")
+    asset_revision = web_asset_cache_revision(STATIC_DIR, __version__)
+    html = html.replace("?v=__APP_VERSION__", f"?v={asset_revision}")
     error = (
         '<div class="err">Falsches Login oder vorübergehend gesperrt</div>'
         if request.query_params.get("error")

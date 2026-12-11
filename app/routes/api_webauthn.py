@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from webauthn.helpers.exceptions import WebAuthnException
 
+from .. import __version__
 from ..auth import (
     SESSION_COOKIE,
     account_generation_guard,
@@ -42,6 +43,7 @@ from ..security import (
     new_csrf_token,
     require_csrf,
 )
+from ..static_assets import web_asset_cache_revision
 from ..webauthn_service import (
     WebAuthnUnavailable,
     authentication_options,
@@ -55,6 +57,12 @@ router = APIRouter(tags=["webauthn"])
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 Method = Literal["passkey", "security_key"]
 logger = logging.getLogger(__name__)
+
+
+def _versioned_html(filename: str) -> str:
+    html = (STATIC_DIR / filename).read_text(encoding="utf-8")
+    revision = web_asset_cache_revision(STATIC_DIR, __version__)
+    return html.replace("?v=__APP_VERSION__", f"?v={revision}")
 
 
 def _audit_best_effort(
@@ -392,7 +400,7 @@ def complete_native_registration(body: CeremonyResponse) -> dict[str, Any]:
 def native_authentication_page(method: Method, app_challenge: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{43}", app_challenge):
         raise HTTPException(status_code=422, detail="Ungültige App-Bindung")
-    html = (STATIC_DIR / "webauthn-native.html").read_text(encoding="utf-8")
+    html = _versioned_html("webauthn-native.html")
     return HTMLResponse(
         html.replace("<!--WEBAUTHN_METHOD-->", method).replace(
             "<!--WEBAUTHN_APP_CHALLENGE-->", app_challenge
@@ -404,7 +412,7 @@ def native_authentication_page(method: Method, app_challenge: str):
 def native_registration_page(method: Method, token: str):
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", token):
         raise HTTPException(status_code=422, detail="Ungültige App-Freigabe")
-    html = (STATIC_DIR / "webauthn-native-register.html").read_text(encoding="utf-8")
+    html = _versioned_html("webauthn-native-register.html")
     response = HTMLResponse(
         html.replace("<!--WEBAUTHN_METHOD-->", method).replace(
             "<!--WEBAUTHN_REGISTRATION_TOKEN-->", token
@@ -419,7 +427,7 @@ def native_registration_page(method: Method, token: str):
 def security_page(request: Request):
     if not session_user(request.cookies.get(SESSION_COOKIE, "")):
         return RedirectResponse("/login?next=/security", status_code=303)
-    return HTMLResponse((STATIC_DIR / "security.html").read_text(encoding="utf-8"))
+    return HTMLResponse(_versioned_html("security.html"))
 
 
 @router.get(

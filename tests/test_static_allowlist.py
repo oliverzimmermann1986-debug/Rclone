@@ -39,6 +39,9 @@ def test_production_static_mount_has_an_explicit_complete_allowlist():
         "app-settings.js",
         "ui-helpers.js",
         "style.css",
+        "login.css",
+        "security.css",
+        "webauthn-native.css",
         "workspace.js",
         "workspace.css",
         "glass.css",
@@ -167,7 +170,16 @@ def test_allowlist_rejects_hidden_or_nested_configuration(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    "changed_asset", ["workspace.js", "workspace.css", "glass.css", "app.js"]
+    "changed_asset",
+    [
+        "workspace.js",
+        "workspace.css",
+        "glass.css",
+        "login.css",
+        "security.css",
+        "webauthn-native.css",
+        "app.js",
+    ],
 )
 def test_asset_revision_changes_for_same_timestamp_and_size_web_patch(
     tmp_path: Path, changed_asset: str

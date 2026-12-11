@@ -146,7 +146,8 @@ def test_login_csrf_config_revision_and_secret_redaction(tmp_path: Path, monkeyp
     with TestClient(main.app, base_url="http://testserver") as client:
         login_page = client.get("/login")
         assert login_page.status_code == 200
-        assert 'href="/static/glass.css"' in login_page.text
+        assert 'href="/static/login.css?v=' in login_page.text
+        assert 'href="/static/glass.css?v=' in login_page.text
         match = re.search(r'name="login_csrf" value="([^"]+)"', login_page.text)
         assert match
 

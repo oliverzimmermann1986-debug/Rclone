@@ -37,10 +37,50 @@ def test_csp_forbids_unsafe_inline_styles_and_html_has_no_inline_styles(
     assert "unsafe-inline" not in csp
 
     static_dir = Path("app/static")
-    for filename in ("index.html", "login.html", "security.html"):
+    for filename in (
+        "index.html",
+        "login.html",
+        "security.html",
+        "webauthn-native.html",
+        "webauthn-native-register.html",
+    ):
         html = (static_dir / filename).read_text(encoding="utf-8")
+        assert not re.search(r"<style\b", html, re.IGNORECASE), filename
         assert not re.findall(r'(?<!:)style="[^"]*"', html), filename
         assert not re.findall(r':style="`[^"]*"', html), filename
+
+
+def test_csp_html_routes_load_external_styles(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+):
+    from app.routes import api_webauthn
+
+    monkeypatch.setattr(api_webauthn, "session_user", lambda _token: "admin")
+    pages = (
+        ("/login", "login.css"),
+        ("/security", "security.css"),
+        (
+            "/webauthn/native?method=passkey&app_challenge=" + "A" * 43,
+            "webauthn-native.css",
+        ),
+        (
+            "/webauthn/native/register?method=passkey&token=" + "A" * 32,
+            "webauthn-native.css",
+        ),
+    )
+    for path, stylesheet in pages:
+        response = client.get(path)
+        assert response.status_code == 200, path
+        assert "style-src 'self'" in response.headers["content-security-policy"]
+        assert "unsafe-inline" not in response.headers["content-security-policy"]
+        assert "<style" not in response.text.lower()
+        assert f'href="/static/{stylesheet}?v=' in response.text
+        assert "__APP_VERSION__" not in response.text
+
+        asset = client.get(f"/static/{stylesheet}")
+        assert asset.status_code == 200, stylesheet
+        assert asset.headers["content-type"].startswith("text/css")
+        assert asset.text.strip()
 
 
 def test_rate_limit_policy_matches_expected_sensitive_endpoints():

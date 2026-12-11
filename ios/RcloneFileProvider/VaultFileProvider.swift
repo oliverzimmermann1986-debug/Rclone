@@ -56,8 +56,14 @@ final class VaultFileProvider: NSObject, NSFileProviderReplicatedExtension {
                 let record = try await client.item(id: identifier.rawValue)
                 guard record.id == identifier.rawValue else { throw vaultFilesError(.noSuchItem) }
                 let item = VaultFilesItem(record: record)
+                // iOS currently passes nil here, but never substitute a newer version if that changes.
+                // versionNoLongerAvailable is macOS-only; noSuchItem would delete a live file.
                 if let requestedVersion, requestedVersion.contentVersion != item.itemVersion.contentVersion {
-                    throw vaultFilesError(.versionNoLongerAvailable)
+                    throw NSError(
+                        domain: NSCocoaErrorDomain,
+                        code: CocoaError.Code.fileReadUnknown.rawValue,
+                        userInfo: [NSLocalizedDescriptionKey: "Die angeforderte Dateiversion ist nicht mehr verfügbar."]
+                    )
                 }
                 let downloaded = try await client.download(id: record.id)
                 defer { try? FileManager.default.removeItem(at: downloaded) }
